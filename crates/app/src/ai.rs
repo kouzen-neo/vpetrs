@@ -2,7 +2,7 @@
 
 use std::{
     sync::mpsc::{self, Receiver, Sender},
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
@@ -45,10 +45,11 @@ pub struct AiChatResult {
     pub reply: Result<String, String>,
 }
 
+/// Dropping the worker never blocks: its detached thread stops after the request in flight,
+/// once it finds that nobody receives the reply.
 pub struct AiWorker {
-    tx: Option<Sender<AiChatTask>>,
+    tx: Sender<AiChatTask>,
     rx: Receiver<AiChatResult>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl AiWorker {
@@ -57,7 +58,7 @@ impl AiWorker {
         let (task_tx, task_rx) = mpsc::channel::<AiChatTask>();
         let (res_tx, res_rx) = mpsc::channel::<AiChatResult>();
 
-        let worker = thread::Builder::new()
+        thread::Builder::new()
             .name("vpet-ai".to_owned())
             .spawn(move || {
                 while let Ok(task) = task_rx.recv() {
@@ -76,33 +77,21 @@ impl AiWorker {
             .expect("failed to spawn vpet-ai worker thread");
 
         Self {
-            tx: Some(task_tx),
+            tx: task_tx,
             rx: res_rx,
-            worker: Some(worker),
         }
     }
 
     pub fn ask(&self, prompt: impl Into<String>) -> bool {
-        let Some(tx) = &self.tx else {
-            return false;
-        };
-        tx.send(AiChatTask {
-            prompt: prompt.into(),
-        })
-        .is_ok()
+        self.tx
+            .send(AiChatTask {
+                prompt: prompt.into(),
+            })
+            .is_ok()
     }
 
     pub fn poll_reply(&self) -> Option<AiChatResult> {
         self.rx.try_recv().ok()
-    }
-}
-
-impl Drop for AiWorker {
-    fn drop(&mut self) {
-        self.tx.take();
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
     }
 }
 
@@ -197,4 +186,28 @@ fn execute_chat_query(config: &AiSection, user_prompt: &str) -> Result<String, S
         "invalid or empty LLM response: {}",
         raw_text.chars().take(200).collect::<String>()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::TcpListener, time::Instant};
+
+    use super::*;
+
+    #[test]
+    fn dropping_the_worker_does_not_wait_for_pending_requests() {
+        // Accepts connections (through the backlog) but never answers them.
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let worker = AiWorker::spawn(AiSection {
+            api_base: format!("http://{}/v1", server.local_addr().unwrap()),
+            ..Default::default()
+        });
+        assert!(worker.ask("first"));
+        assert!(worker.ask("second"));
+        let _request = server.accept().unwrap();
+
+        let start = Instant::now();
+        drop(worker);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
 }

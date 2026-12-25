@@ -20,6 +20,8 @@ pub use decode::{
 };
 pub use food::compose_food_animation;
 pub use loader::AsyncClipLoader;
-pub use menu::{ContextMenuRenderer, MenuEntry, MenuHit, MenuStyle, RenderedMenu};
+pub use menu::{
+    ContextMenuRenderer, MenuEntry, MenuHit, MenuStyle, PAD_Y, RenderedMenu, card_height,
+};
 pub use text::{BubbleRenderer, BubbleStyle, compose_pet_and_bubble, compose_scene};
 pub use tiny_skia::Pixmap;

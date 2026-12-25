@@ -16,11 +16,12 @@ Named MessagePack map (`rmp_serde::to_vec_named`) serialized from `vpet_core::Sa
 | `profile` | `String` | Save slot name |
 | `pet` | `PetState` | Level, exp, money, stats, buffered nutrients, `ModeType`, sleep flag |
 | `inventory` | `Vec<InventoryItem>` | Owned item IDs and stack counts |
-| `buffs` | `Vec<BuffState>` | Active timed buffs (`ends_at_unix`, multipliers) |
+| `buffs` | `Vec<BuffState>` | Active timed buffs (`ends_at_unix`, name, effect) |
+| `active_work` | `Option<WorkSession>` | Work/study/play in progress, resumed at the next start (missing in older saves) |
 | `schedule` | `Vec<ScheduledTask>` | Queued task definitions |
 | `statistics` | `Statistics` | Lifetime simulation counters |
 | `rng_state` | `u64` | Deterministic `SplitMix64` PRNG state |
-| `output_positions` | `BTreeMap<String, (i32, i32)>` | Saved pet `(x, y)` coordinates per Wayland output name |
+| `output_positions` | `BTreeMap<String, (i32, i32)>` | Saved pet `(x, y)` coordinates per output (monitor) name |
 
 ## Crash-Safe Atomic Persistence
 

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::buff::BuffGrant;
+
 pub const MAX_ITEM_STACK: u32 = 9_999;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17,7 +19,7 @@ pub struct FoodEffect {
     pub feeling: f64,
     pub health: f64,
     pub likability: f64,
-    pub buff_id: Option<String>,
+    pub buffs: Vec<BuffGrant>,
     pub buff_time_mins: u32,
 }
 

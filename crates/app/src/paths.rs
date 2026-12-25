@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-const LOCAL_DEV_CORE_PATH: &str =
-    "/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core";
+/// Upstream clone location also checked by `scripts/download-vpet-assets.sh`.
+const LOCAL_CLONE_CORE_PATH: &str = "~/Documents/VPet/VPet-Simulator.Windows/mod/0000_core";
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -83,7 +83,7 @@ impl AppPaths {
             self.data_dir.join("content").join("0000_core"),
             PathBuf::from("/usr/share/vpet-rs/content/0000_core"),
             PathBuf::from("/usr/local/share/vpet-rs/content/0000_core"),
-            PathBuf::from(LOCAL_DEV_CORE_PATH),
+            expand_tilde(LOCAL_CLONE_CORE_PATH),
         ] {
             if candidate.exists() {
                 return candidate;

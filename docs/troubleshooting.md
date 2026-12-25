@@ -23,3 +23,13 @@
 
 - By default `display.layer = "top"` yields to fullscreen apps.
 - To keep the pet above fullscreen windows, run `vpet-rs ctl layer overlay` or set `layer = "overlay"` in `config.toml`.
+
+## 6. X11 and GNOME notes
+
+`vpet-rs ctl status` shows the active backend. It is chosen once, at startup.
+
+- **GNOME (Wayland)** has no layer-shell, so the pet runs through XWayland. Native Wayland apps in fullscreen are invisible to X11 clients: the pet stays above them even with `layer = "top"`. Hide it with `vpet-rs ctl hide`.
+- **Tray icon:** GNOME only shows it with an AppIndicator/StatusNotifier extension. The right-click menu and `vpet-rs ctl` always work.
+- **No compositor:** the pet has hard edges, because X11 cannot blend transparent pixels without one (`picom`, `xcompmgr`, ...).
+- **HiDPI:** X11 has no per-window scale. Enlarge the pet with `display.scale`.
+- **Chat prompt:** install `zenity` or `kdialog`; `fuzzel` only works on the Wayland backend.

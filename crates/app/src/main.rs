@@ -1,4 +1,4 @@
-//! VPetRust CLI and Wayland layer-shell desktop pet entrypoint.
+//! VPetRust CLI and desktop pet entrypoint.
 
 pub mod ai;
 pub mod anim;
@@ -10,6 +10,7 @@ pub mod logging;
 pub mod music;
 pub mod paths;
 pub mod persistence;
+pub mod shell;
 pub mod tray;
 
 use std::{fs, path::PathBuf, process::ExitCode, time::Duration};
@@ -30,7 +31,7 @@ use crate::{
 #[command(
     name = "vpet-rs",
     version,
-    about = "Niri-first Wayland desktop pet written in 100% Rust"
+    about = "Desktop pet for Wayland and X11 written in 100% Rust"
 )]
 struct Cli {
     /// Custom path to `config.toml`
@@ -45,7 +46,11 @@ struct Cli {
     #[arg(long)]
     click_through: bool,
 
-    /// Preferred Wayland output name (`auto`, `eDP-1`, ...)
+    /// Display backend: `auto`, `wayland` (layer-shell), or `x11` (also XWayland)
+    #[arg(long)]
+    backend: Option<String>,
+
+    /// Preferred output name (`auto`, `eDP-1`, ...)
     #[arg(long)]
     output: Option<String>,
 
@@ -324,6 +329,7 @@ fn try_main() -> Result<()> {
                 layer,
                 click_through: cli.click_through.then_some(true),
                 output: cli.output,
+                backend: cli.backend,
                 exit_after: cli.exit_after_ms.map(Duration::from_millis),
                 disable_tray: cli.no_tray,
             };

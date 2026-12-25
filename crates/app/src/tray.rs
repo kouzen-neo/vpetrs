@@ -57,6 +57,7 @@ pub struct TraySnapshot {
     pub snacks: Arc<Vec<TrayFoodItem>>,
     pub drugs: Arc<Vec<TrayFoodItem>>,
     pub gifts: Arc<Vec<TrayFoodItem>>,
+    pub functional: Arc<Vec<TrayFoodItem>>,
     pub ai_enabled: bool,
 }
 
@@ -80,6 +81,7 @@ impl Default for TraySnapshot {
             snacks: Arc::new(Vec::new()),
             drugs: Arc::new(Vec::new()),
             gifts: Arc::new(Vec::new()),
+            functional: Arc::new(Vec::new()),
             ai_enabled: true,
         }
     }
@@ -145,7 +147,7 @@ impl ksni::Tray for VPetTray {
             }
             .into(),
             CheckmarkItem {
-                label: "Overlay Above Fullscreen".to_owned(),
+                label: "Stay Above Fullscreen".to_owned(),
                 checked: self.snap.overlay,
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(TrayCommand::SetOverlay(!this.snap.overlay));
@@ -163,7 +165,7 @@ impl ksni::Tray for VPetTray {
             }
             .into(),
             CheckmarkItem {
-                label: "Self-Care (Auto-Feed)".to_owned(),
+                label: "Self-Care (auto-feed)".to_owned(),
                 checked: self.snap.self_care,
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(TrayCommand::ToggleSelfCare);
@@ -189,7 +191,7 @@ impl ksni::Tray for VPetTray {
             }
             .into(),
             StandardItem {
-                label: "Quick Water".to_owned(),
+                label: "Quick Drink".to_owned(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(TrayCommand::GiveWater);
                 }),
@@ -228,46 +230,23 @@ impl ksni::Tray for VPetTray {
             };
 
         let mut store_submenus = Vec::new();
-        if !self.snap.meals.is_empty() {
-            store_submenus.push(build_food_submenu(
-                "Meals",
-                &self.snap.meals,
-                self.snap.pet_money,
-            ));
-        }
-        if !self.snap.drinks.is_empty() {
-            store_submenus.push(build_food_submenu(
-                "Drinks",
-                &self.snap.drinks,
-                self.snap.pet_money,
-            ));
-        }
-        if !self.snap.snacks.is_empty() {
-            store_submenus.push(build_food_submenu(
-                "Snacks",
-                &self.snap.snacks,
-                self.snap.pet_money,
-            ));
-        }
-        if !self.snap.drugs.is_empty() {
-            store_submenus.push(build_food_submenu(
-                "Medicine",
-                &self.snap.drugs,
-                self.snap.pet_money,
-            ));
-        }
-        if !self.snap.gifts.is_empty() {
-            store_submenus.push(build_food_submenu(
-                "Gifts & Fun",
-                &self.snap.gifts,
-                self.snap.pet_money,
-            ));
+        for (label, foods) in [
+            ("Meals", &self.snap.meals),
+            ("Snacks", &self.snap.snacks),
+            ("Drinks", &self.snap.drinks),
+            ("Functional", &self.snap.functional),
+            ("Medicine", &self.snap.drugs),
+            ("Gifts", &self.snap.gifts),
+        ] {
+            if !foods.is_empty() {
+                store_submenus.push(build_food_submenu(label, foods, self.snap.pet_money));
+            }
         }
 
         if !store_submenus.is_empty() {
             items.push(
                 SubMenu {
-                    label: format!("Food Store (${:.2})", self.snap.pet_money),
+                    label: format!("Store (${:.2})", self.snap.pet_money),
                     submenu: store_submenus,
                     ..Default::default()
                 }
@@ -316,7 +295,7 @@ impl ksni::Tray for VPetTray {
 
         items.push(
             StandardItem {
-                label: "Dance to Music".to_owned(),
+                label: "Dance".to_owned(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.send(TrayCommand::Dance);
                 }),
@@ -330,7 +309,7 @@ impl ksni::Tray for VPetTray {
             items.push(MenuItem::Separator);
             items.push(
                 StandardItem {
-                    label: format!("Working: {work_name} ({rem_mins}m left)"),
+                    label: format!("{work_name} ({rem_mins} min left)"),
                     enabled: false,
                     ..Default::default()
                 }
@@ -338,7 +317,7 @@ impl ksni::Tray for VPetTray {
             );
             items.push(
                 StandardItem {
-                    label: "Cancel Work".to_owned(),
+                    label: "Stop".to_owned(),
                     activate: Box::new(|this: &mut Self| {
                         let _ = this.tx.send(TrayCommand::CancelWork);
                     }),
@@ -385,7 +364,7 @@ impl ksni::Tray for VPetTray {
         if self.snap.ai_enabled {
             items.push(
                 StandardItem {
-                    label: "Chat with Pet...".to_owned(),
+                    label: "Chat...".to_owned(),
                     activate: Box::new(|this: &mut Self| {
                         let _ = this.tx.send(TrayCommand::PromptAiChat);
                     }),

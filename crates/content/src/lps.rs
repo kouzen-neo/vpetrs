@@ -228,8 +228,6 @@ pub fn unescape_lps(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]
@@ -262,10 +260,9 @@ mod tests {
 
     #[test]
     fn golden_parses_real_vpet_0000_core_files_when_present() {
-        let root = Path::new("/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core");
-        if !root.exists() {
+        let Some(root) = crate::testing::core_dir() else {
             return;
-        }
+        };
 
         let info = LpsDocument::parse_file(&root.join("info.lps")).unwrap();
         assert_eq!(

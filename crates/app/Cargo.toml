@@ -27,3 +27,4 @@ vpet-core.workspace = true
 vpet-mods.workspace = true
 vpet-render.workspace = true
 vpet-wayland.workspace = true
+vpet-x11.workspace = true

@@ -5,7 +5,7 @@
 use std::{
     collections::HashSet,
     sync::mpsc::{self, Receiver, Sender},
-    thread::{self, JoinHandle},
+    thread,
 };
 
 use tracing::warn;
@@ -27,11 +27,12 @@ enum DecodeOutcome {
     Err { key: String, message: String },
 }
 
+/// Dropping the loader never blocks: the detached worker stops after the clip it is decoding,
+/// once it finds that nobody receives the result.
 pub struct AsyncClipLoader {
-    tx: Option<Sender<DecodeJob>>,
+    tx: Sender<DecodeJob>,
     rx: Receiver<DecodeOutcome>,
     in_flight: HashSet<String>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl Default for AsyncClipLoader {
@@ -46,7 +47,7 @@ impl AsyncClipLoader {
         let (job_tx, job_rx) = mpsc::channel::<DecodeJob>();
         let (res_tx, res_rx) = mpsc::channel::<DecodeOutcome>();
 
-        let worker = thread::Builder::new()
+        thread::Builder::new()
             .name("vpet-decode".to_owned())
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
@@ -66,10 +67,9 @@ impl AsyncClipLoader {
             .expect("spawn vpet-decode worker thread");
 
         Self {
-            tx: Some(job_tx),
+            tx: job_tx,
             rx: res_rx,
             in_flight: HashSet::new(),
-            worker: Some(worker),
         }
     }
 
@@ -82,10 +82,8 @@ impl AsyncClipLoader {
         if self.in_flight.contains(&key) {
             return false;
         }
-        let Some(tx) = &self.tx else {
-            return false;
-        };
-        if tx
+        if self
+            .tx
             .send(DecodeJob {
                 key: key.clone(),
                 source,
@@ -128,15 +126,6 @@ impl AsyncClipLoader {
             }
         }
         count
-    }
-}
-
-impl Drop for AsyncClipLoader {
-    fn drop(&mut self) {
-        self.tx.take();
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
     }
 }
 
