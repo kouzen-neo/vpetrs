@@ -39,5 +39,7 @@ jobs:
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           printf '%s\n' "Unofficial Linux port of VPet. No artwork is included: run \`vpet-rs setup-assets\` once." \
             "Animations belong to the VUP-Simulator team: https://github.com/LorisYounger/VPet" > notes.txt
-          gh release create "$GITHUB_REF_NAME" "$name.tar.gz" "$name.tar.gz.sha256" \
+          # The release may exist already, when the tag was made on the GitHub website.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" \
             --title "VPetRS $GITHUB_REF_NAME" --notes-file notes.txt
+          gh release upload "$GITHUB_REF_NAME" "$name.tar.gz" "$name.tar.gz.sha256" --clobber
