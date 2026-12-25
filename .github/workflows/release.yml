@@ -1,0 +1,43 @@
+name: Release
+
+# Push a tag such as v1.8.0 to publish the Linux x86_64 build.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux x86_64
+    # The oldest runner gives a binary that also runs on older distributions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag against Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, but Cargo.toml says $version"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system Wayland & D-Bus headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-dev libfontconfig1-dev libdbus-1-dev pkg-config
+      - name: Build
+        run: |
+          cargo build --release --locked -p vpet-app
+          ./scripts/check-no-dotnet.sh
+      - name: Package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="vpet-rs-$GITHUB_REF_NAME-linux-x86_64"
+          mkdir "$name"
+          cp target/release/vpet-rs packaging/vpet-rs.desktop packaging/niri-snippet.kdl README.md LICENSE* "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          printf '%s\n' "Unofficial Linux port of VPet. No artwork is included: run \`vpet-rs setup-assets\` once." \
+            "Animations belong to the VUP-Simulator team: https://github.com/LorisYounger/VPet" > notes.txt
+          gh release create "$GITHUB_REF_NAME" "$name.tar.gz" "$name.tar.gz.sha256" \
+            --title "VPetRS $GITHUB_REF_NAME" --notes-file notes.txt

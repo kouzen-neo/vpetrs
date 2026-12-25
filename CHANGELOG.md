@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- A release workflow: pushing a `v*` tag publishes a Linux x86_64 build.
+
 - **X11 Backend (`vpet-x11`)**:
   - The pet now also runs on X11 desktops, with or without a compositor, and on Wayland compositors without `wlr-layer-shell` such as GNOME (through XWayland). It keeps dragging, click-through on transparent pixels, the context menu, multi-monitor output selection, and `top` / `overlay` behavior around fullscreen windows.
   - The backend is detected at startup. Override it with `--backend wayland|x11` or `display.backend`; `ctl status` reports it.
