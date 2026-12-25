@@ -45,7 +45,13 @@ impl App {
 /// 100x100 with only the left half opaque.
 fn half_opaque_sprite() -> Pixmap {
     let mut pixmap = Pixmap::new(100, 100).unwrap();
-    for (i, px) in pixmap.data_mut().chunks_exact_mut(4).enumerate() {
+    for (i, px) in pixmap
+        .data_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         if i % 100 < 50 {
             px.copy_from_slice(&[200, 40, 40, 255]);
         }
