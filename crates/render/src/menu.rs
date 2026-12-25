@@ -4,28 +4,133 @@
 use std::path::Path;
 
 use cosmic_text::{
-    Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, SwashCache,
+    Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, SwashCache, fontdb,
 };
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
 };
 
-#[derive(Debug, Clone)]
+/// Progress bar drawn below an entry's label.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Meter {
+    /// Filled share, `0.0..=1.0`.
+    pub ratio: f32,
+    pub rgba: [u8; 4],
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct MenuEntry {
     pub id: u32,
     pub label: String,
+    /// Right-aligned secondary text.
     pub subtext: Option<String>,
     pub checked: Option<bool>,
     pub disabled: bool,
     pub is_separator: bool,
     pub is_header: bool,
+    /// Submenu opened by this entry; drawn with an arrow on the right.
     pub submenu_id: Option<u32>,
+    pub meter: Option<Meter>,
 }
 
-#[derive(Debug, Clone)]
-pub struct MenuCard {
-    pub entries: Vec<MenuEntry>,
-    pub width: u32,
+impl MenuEntry {
+    #[must_use]
+    pub fn item(id: u32, label: impl Into<String>) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn toggle(id: u32, label: impl Into<String>, checked: bool) -> Self {
+        Self {
+            checked: Some(checked),
+            ..Self::item(id, label)
+        }
+    }
+
+    #[must_use]
+    pub fn submenu(id: u32, label: impl Into<String>) -> Self {
+        Self {
+            submenu_id: Some(id),
+            ..Self::item(id, label)
+        }
+    }
+
+    #[must_use]
+    pub fn header(label: impl Into<String>) -> Self {
+        Self {
+            is_header: true,
+            ..Self::item(0, label)
+        }
+    }
+
+    #[must_use]
+    pub fn separator() -> Self {
+        Self {
+            is_separator: true,
+            ..Self::default()
+        }
+    }
+
+    /// Text that cannot be clicked.
+    #[must_use]
+    pub fn info(label: impl Into<String>) -> Self {
+        Self {
+            disabled: true,
+            ..Self::item(0, label)
+        }
+    }
+
+    /// Labelled progress bar, e.g. a pet stat.
+    #[must_use]
+    pub fn meter(label: impl Into<String>, value: String, ratio: f64, rgba: [u8; 4]) -> Self {
+        Self {
+            subtext: Some(value),
+            meter: Some(Meter {
+                ratio: ratio.clamp(0.0, 1.0) as f32,
+                rgba,
+            }),
+            ..Self::info(label)
+        }
+    }
+
+    #[must_use]
+    pub fn subtext(mut self, text: impl Into<String>) -> Self {
+        self.subtext = Some(text.into());
+        self
+    }
+
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> i32 {
+        if self.is_header {
+            32
+        } else if self.is_separator {
+            9
+        } else if self.meter.is_some() {
+            27
+        } else {
+            26
+        }
+    }
+}
+
+const PAD_X: i32 = 10;
+/// Vertical card padding above the first and below the last entry.
+pub const PAD_Y: i32 = 6;
+
+/// Height of a menu card holding `entries`.
+#[must_use]
+pub fn card_height(entries: &[MenuEntry]) -> i32 {
+    entries.iter().map(MenuEntry::height).sum::<i32>() + PAD_Y * 2
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +140,8 @@ pub struct MenuStyle {
     pub header_bg_rgba: [u8; 4],
     pub text_rgba: [u8; 4],
     pub subtext_rgba: [u8; 4],
+    /// Unfilled part of progress bars.
+    pub track_rgba: [u8; 4],
     pub separator_rgba: [u8; 4],
     pub hover_bg_rgba: [u8; 4],
     pub check_bg_rgba: [u8; 4],
@@ -56,6 +163,7 @@ impl Default for MenuStyle {
             header_bg_rgba: [35, 42, 46, 255],        // #232A2E
             text_rgba: [211, 198, 170, 255],          // #D3C6AA
             subtext_rgba: [133, 146, 137, 255],       // #859289
+            track_rgba: [61, 72, 77, 255],            // #3D484D
             separator_rgba: [61, 72, 77, 255],        // #3D484D
             hover_bg_rgba: [61, 72, 77, 255],         // #3D484D
             check_bg_rgba: [167, 192, 128, 255],      // #A7C080 (Everforest green)
@@ -64,8 +172,8 @@ impl Default for MenuStyle {
             uncheck_border_rgba: [92, 106, 114, 255], // #5C6A72
             disabled_rgba: [100, 112, 118, 255],
             font_px: 13.0,
-            corner_radius: 8.0,
-            width: 250,
+            corner_radius: 12.0,
+            width: 264,
         }
     }
 }
@@ -130,8 +238,21 @@ impl RenderedMenu {
     }
 }
 
+/// Preferred menu fonts; the first installed one is used, otherwise the default sans-serif.
+const MENU_FONTS: [&str; 8] = [
+    "JetBrainsMono Nerd Font Propo",
+    "JetBrainsMono Nerd Font",
+    "FiraCode Nerd Font",
+    "Inter",
+    "Noto Sans",
+    "Cantarell",
+    "Ubuntu",
+    "DejaVu Sans",
+];
+
 pub struct ContextMenuRenderer {
     font_system: FontSystem,
+    font_family: Option<&'static str>,
     swash_cache: SwashCache,
 }
 
@@ -168,8 +289,17 @@ impl ContextMenuRenderer {
             }
         }
 
+        let font_family = MENU_FONTS.into_iter().find(|name| {
+            let query = fontdb::Query {
+                families: &[fontdb::Family::Name(name)],
+                ..fontdb::Query::default()
+            };
+            font_system.db().query(&query).is_some()
+        });
+
         Self {
             font_system,
+            font_family,
             swash_cache: SwashCache::new(),
         }
     }
@@ -193,64 +323,31 @@ impl ContextMenuRenderer {
         }
 
         let prim_w = style.width.max(160);
-        let pad_x = 10_i32;
-        let pad_y = 6_i32;
-
         let mut item_rects = Vec::new();
-        let mut cur_y = pad_y;
-
-        for entry in primary_entries {
-            let row_h = if entry.is_header {
-                30_i32
-            } else if entry.is_separator {
-                8_i32
-            } else {
-                25_i32
-            };
-
-            if !entry.is_header && !entry.is_separator && !entry.disabled {
-                item_rects.push((
-                    entry.id,
-                    primary_pos.0 + pad_x,
-                    primary_pos.1 + cur_y,
-                    (prim_w as i32 - pad_x * 2).max(1) as u32,
-                    row_h as u32,
-                ));
-            }
-            cur_y += row_h;
-        }
-
-        let prim_h = (cur_y + pad_y).max(20) as u32;
-        let prim_bounds = (primary_pos.0, primary_pos.1, prim_w, prim_h);
-
-        // Submenu layout if active
-        let sub_info = submenu.and_then(|(sub_entries, sub_pos, sub_w)| {
-            if sub_entries.is_empty() {
-                return None;
-            }
-            let mut s_y = pad_y;
-            for entry in sub_entries {
-                let row_h = if entry.is_header {
-                    30_i32
-                } else if entry.is_separator {
-                    8_i32
-                } else {
-                    25_i32
-                };
+        let mut layout = |entries: &[MenuEntry], pos: (i32, i32), width: u32| {
+            let mut y = pos.1 + PAD_Y;
+            for entry in entries {
+                let height = entry.height();
                 if !entry.is_header && !entry.is_separator && !entry.disabled {
                     item_rects.push((
                         entry.id,
-                        sub_pos.0 + pad_x,
-                        sub_pos.1 + s_y,
-                        (sub_w as i32 - pad_x * 2).max(1) as u32,
-                        row_h as u32,
+                        pos.0 + PAD_X,
+                        y,
+                        (width as i32 - PAD_X * 2).max(1) as u32,
+                        height as u32,
                     ));
                 }
-                s_y += row_h;
+                y += height;
             }
-            let s_h = (s_y + pad_y).max(20) as u32;
-            Some((sub_entries, sub_pos, sub_w, s_h))
-        });
+            card_height(entries) as u32
+        };
+        let prim_h = layout(primary_entries, primary_pos, prim_w);
+        let prim_bounds = (primary_pos.0, primary_pos.1, prim_w, prim_h);
+
+        // Submenu layout if active
+        let sub_info = submenu
+            .filter(|(entries, ..)| !entries.is_empty())
+            .map(|(entries, pos, width)| (entries, pos, width, layout(entries, pos, width)));
 
         // Compute total composite bounding box
         let min_x = if let Some((_, sp, _, _)) = sub_info {
@@ -335,9 +432,6 @@ impl ContextMenuRenderer {
         hovered_id: Option<u32>,
         style: &MenuStyle,
     ) {
-        let pad_x = 10_i32;
-        let pad_y = 6_i32;
-
         // Draw card background
         if let Some(card_path) = build_rounded_rect_path(
             card_x as f32 + 0.5,
@@ -375,166 +469,125 @@ impl ContextMenuRenderer {
             pixmap.stroke_path(&card_path, &border, &stroke, Transform::identity(), None);
         }
 
-        let mut y = card_y + pad_y;
+        let mut y = card_y + PAD_Y;
+        let left = card_x + PAD_X + 4;
+        let right = card_x + card_w as i32 - PAD_X - 4;
         let font_px = style.font_px.max(11.0);
-        let line_h = (font_px * 1.3).ceil();
+        let small_px = font_px * 0.92;
 
         for entry in entries {
-            if entry.is_header {
-                let header_h = 30_i32;
-                let mut hfill = Paint {
-                    anti_alias: true,
-                    ..Paint::default()
-                };
-                let [hr, hg, hb, ha] = style.header_bg_rgba;
-                hfill.set_color(Color::from_rgba8(hr, hg, hb, ha));
-                if let Some(rect) = tiny_skia::Rect::from_xywh(
-                    card_x as f32 + 2.0,
-                    y as f32,
-                    card_w as f32 - 4.0,
-                    header_h as f32,
-                ) {
-                    pixmap.fill_rect(rect, &hfill, Transform::identity(), None);
-                }
-
-                self.draw_text_line(
-                    pixmap,
-                    &entry.label,
-                    card_x + pad_x + 4,
-                    y + 5,
-                    font_px * 1.05,
-                    line_h,
-                    style.text_rgba,
-                );
-
-                y += header_h;
-            } else if entry.is_separator {
-                let sep_h = 8_i32;
-                let mid_y = y + sep_h / 2;
-                let mut sep_paint = Paint {
-                    anti_alias: false,
-                    ..Paint::default()
-                };
-                let [sr, sg, sb, sa] = style.separator_rgba;
-                sep_paint.set_color(Color::from_rgba8(sr, sg, sb, sa));
-                if let Some(rect) = tiny_skia::Rect::from_xywh(
-                    (card_x + pad_x) as f32,
-                    mid_y as f32,
-                    (card_w as i32 - pad_x * 2) as f32,
+            let height = entry.height();
+            if entry.is_separator {
+                let line = tiny_skia::Rect::from_xywh(
+                    left as f32,
+                    (y + height / 2) as f32,
+                    (right - left) as f32,
                     1.0,
-                ) {
-                    pixmap.fill_rect(rect, &sep_paint, Transform::identity(), None);
-                }
-                y += sep_h;
-            } else {
-                let row_h = 25_i32;
-                let is_hovered = hovered_id == Some(entry.id) && !entry.disabled;
-
-                // Draw hover pill background
-                if is_hovered
-                    && let Some(pill_path) = build_rounded_rect_path(
-                        (card_x + pad_x - 3) as f32,
-                        y as f32,
-                        (card_x + card_w as i32 - pad_x + 3) as f32,
-                        (y + row_h) as f32,
-                        4.0,
-                    )
-                {
-                    let mut h_paint = Paint {
-                        anti_alias: true,
-                        ..Paint::default()
-                    };
-                    let [hr, hg, hb, ha] = style.hover_bg_rgba;
-                    h_paint.set_color(Color::from_rgba8(hr, hg, hb, ha));
-                    pixmap.fill_path(
-                        &pill_path,
-                        &h_paint,
-                        FillRule::Winding,
-                        Transform::identity(),
-                        None,
-                    );
-                }
-
-                let text_color = if entry.disabled {
-                    style.disabled_rgba
-                } else {
-                    style.text_rgba
-                };
-
-                let mut label_x = card_x + pad_x + 4;
-
-                // Render vector-drawn square checkbox with tick mark if toggle item
-                if let Some(checked) = entry.checked {
-                    draw_checkbox(pixmap, label_x as f32, y as f32 + 5.0, checked, style);
-                    label_x += 24;
-                }
-
-                // Draw label
-                self.draw_text_line(
-                    pixmap,
-                    &entry.label,
-                    label_x,
-                    y + 3,
-                    font_px,
-                    line_h,
-                    text_color,
                 );
-
-                // Draw right-aligned subtext (price, level, or >)
-                if let Some(sub) = &entry.subtext {
-                    let sub_color = if entry.disabled {
-                        style.disabled_rgba
-                    } else {
-                        style.subtext_rgba
-                    };
-                    let sub_w = (sub.len() as f32 * font_px * 0.58).ceil() as i32;
-                    let sub_x = (card_x + card_w as i32 - pad_x - sub_w - 4).max(label_x + 30);
-                    self.draw_text_line(
-                        pixmap,
-                        sub,
-                        sub_x,
-                        y + 3,
-                        font_px * 0.92,
-                        line_h,
-                        sub_color,
-                    );
+                if let Some(rect) = line {
+                    let paint = solid(style.separator_rgba);
+                    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
                 }
-
-                y += row_h;
+                y += height;
+                continue;
             }
+            if entry.is_header {
+                fill_round_rect(
+                    pixmap,
+                    [card_x + 5, y, card_w as i32 - 10, height - 4],
+                    8.0,
+                    style.header_bg_rgba,
+                );
+            } else if hovered_id == Some(entry.id) && !entry.disabled {
+                fill_round_rect(
+                    pixmap,
+                    [card_x + PAD_X - 3, y, card_w as i32 - PAD_X * 2 + 6, height],
+                    6.0,
+                    style.hover_bg_rgba,
+                );
+            }
+
+            // Informational rows stay readable; only unavailable actions are dimmed.
+            let dimmed = entry.disabled && entry.id != 0;
+            let (text_rgba, sub_rgba) = if dimmed {
+                (style.disabled_rgba, style.disabled_rgba)
+            } else if entry.id == 0 && !entry.is_header && entry.meter.is_none() {
+                (style.subtext_rgba, style.subtext_rgba)
+            } else {
+                (style.text_rgba, style.subtext_rgba)
+            };
+            let line_h = (font_px * 1.3).ceil() as i32;
+            let text_y = if entry.is_header {
+                y + (height - 4 - line_h) / 2
+            } else if entry.meter.is_some() {
+                y + 2
+            } else {
+                y + (height - line_h) / 2
+            };
+
+            let mut label_x = left;
+            if let Some(checked) = entry.checked {
+                draw_checkbox(pixmap, left as f32, y as f32 + 6.0, checked, style);
+                label_x += 24;
+            }
+            let mut label_end = right;
+            if entry.submenu_id.is_some() {
+                draw_arrow(pixmap, right as f32, (y + height / 2) as f32, sub_rgba);
+                label_end -= 14;
+            }
+            if let Some(sub) = &entry.subtext {
+                let mut buffer = self.shape_line(sub, small_px, i32::MAX);
+                label_end -= text_width(&buffer);
+                self.draw_buffer(pixmap, &mut buffer, label_end, text_y, sub_rgba);
+                label_end -= 8;
+            }
+            let mut buffer = self.shape_line(&entry.label, font_px, label_end - label_x);
+            self.draw_buffer(pixmap, &mut buffer, label_x, text_y, text_rgba);
+
+            if let Some(meter) = entry.meter {
+                let (bar_y, bar_w) = (y + height - 6, right - left);
+                fill_round_rect(pixmap, [left, bar_y, bar_w, 4], 2.0, style.track_rgba);
+                let filled = (bar_w as f32 * meter.ratio).round() as i32;
+                if filled > 0 {
+                    let rect = [left, bar_y, filled.max(4), 4];
+                    fill_round_rect(pixmap, rect, 2.0, meter.rgba);
+                }
+            }
+            y += height;
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_text_line(
+    /// Shape one line of text, shortened with an ellipsis if it is wider than `max_width`.
+    fn shape_line(&mut self, text: &str, font_px: f32, max_width: i32) -> Buffer {
+        let mut kept = text.trim().to_owned();
+        let mut shown = kept.clone();
+        loop {
+            let family = self.font_family.map_or(Family::SansSerif, Family::Name);
+            let metrics = Metrics::new(font_px, (font_px * 1.3).ceil());
+            let mut buffer = Buffer::new(&mut self.font_system, metrics);
+            buffer.set_size(None, None);
+            buffer.set_text(
+                &shown,
+                &Attrs::new().family(family),
+                Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(&mut self.font_system, false);
+            if text_width(&buffer) <= max_width || kept.pop().is_none() {
+                return buffer;
+            }
+            shown = format!("{}…", kept.trim_end());
+        }
+    }
+
+    fn draw_buffer(
         &mut self,
         pixmap: &mut Pixmap,
-        text: &str,
+        buffer: &mut Buffer,
         x: i32,
         y: i32,
-        font_px: f32,
-        line_h: f32,
         color_rgba: [u8; 4],
     ) {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-
-        let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_px, line_h));
-        buffer.set_size(Some(pixmap.width() as f32), None);
-        buffer.set_text(
-            trimmed,
-            &Attrs::new()
-                .family(Family::Name("JetBrainsMono Nerd Font Propo"))
-                .family(Family::Name("JetBrainsMono Nerd Font"))
-                .family(Family::Name("FiraCode Nerd Font"))
-                .family(Family::Monospace),
-            Shaping::Advanced,
-            None,
-        );
-        buffer.shape_until_scroll(&mut self.font_system, false);
-
         let ct_color = CtColor::rgba(color_rgba[0], color_rgba[1], color_rgba[2], color_rgba[3]);
         let pw = pixmap.width() as i32;
         let ph = pixmap.height() as i32;
@@ -568,6 +621,53 @@ impl ContextMenuRenderer {
                 }
             },
         );
+    }
+}
+
+fn text_width(buffer: &Buffer) -> i32 {
+    buffer
+        .layout_runs()
+        .map(|run| run.line_w.ceil() as i32)
+        .max()
+        .unwrap_or(0)
+}
+
+fn solid([r, g, b, a]: [u8; 4]) -> Paint<'static> {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    paint.set_color(Color::from_rgba8(r, g, b, a));
+    paint
+}
+
+fn fill_round_rect(pixmap: &mut Pixmap, [x, y, w, h]: [i32; 4], radius: f32, rgba: [u8; 4]) {
+    let (x0, y0) = (x as f32, y as f32);
+    if let Some(path) = build_rounded_rect_path(x0, y0, x0 + w as f32, y0 + h as f32, radius) {
+        pixmap.fill_path(
+            &path,
+            &solid(rgba),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// Small `>` whose tip touches `right`.
+fn draw_arrow(pixmap: &mut Pixmap, right: f32, mid_y: f32, rgba: [u8; 4]) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(right - 5.0, mid_y - 4.0);
+    pb.line_to(right - 1.0, mid_y);
+    pb.line_to(right - 5.0, mid_y + 4.0);
+    if let Some(path) = pb.finish() {
+        let stroke = Stroke {
+            width: 1.6,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(&path, &solid(rgba), &stroke, Transform::identity(), None);
     }
 }
 
@@ -676,84 +776,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_menu_renderer_and_hit_testing() {
+    fn hit_testing_follows_the_row_heights() {
         let mut renderer = ContextMenuRenderer::new();
         let style = MenuStyle::default();
-
-        let entries = vec![
-            MenuEntry {
-                id: 0,
-                label: "Loris - Lv.51 (happy)".to_owned(),
-                subtext: None,
-                checked: None,
-                disabled: false,
-                is_separator: false,
-                is_header: true,
-                submenu_id: None,
-            },
-            MenuEntry {
-                id: 1,
-                label: "Show Pet".to_owned(),
-                subtext: None,
-                checked: Some(true),
-                disabled: false,
-                is_separator: false,
-                is_header: false,
-                submenu_id: None,
-            },
-            MenuEntry {
-                id: 2,
-                label: "".to_owned(),
-                subtext: None,
-                checked: None,
-                disabled: false,
-                is_separator: true,
-                is_header: false,
-                submenu_id: None,
-            },
-            MenuEntry {
-                id: 3,
-                label: "Quick Snack".to_owned(),
-                subtext: Some("$5.00".to_owned()),
-                checked: None,
-                disabled: false,
-                is_separator: false,
-                is_header: false,
-                submenu_id: None,
-            },
-            MenuEntry {
-                id: 4,
-                label: "Quit".to_owned(),
-                subtext: None,
-                checked: None,
-                disabled: false,
-                is_separator: false,
-                is_header: false,
-                submenu_id: None,
-            },
+        let entries = [
+            MenuEntry::header("Loris - Lv.51"),
+            MenuEntry::meter("Food", "80".to_owned(), 0.8, [255, 0, 0, 255]),
+            MenuEntry::toggle(1, "Click-Through", true),
+            MenuEntry::separator(),
+            MenuEntry::item(3, "Snack").subtext("$5.00"),
+            MenuEntry::item(4, "Locked").disabled(true),
         ];
-
         let menu = renderer
             .render_menu(&entries, (100, 200), None, None, &style)
             .expect("rendered menu");
+        let (x, y, w, h) = menu.logical_bounds;
+        assert_eq!((x, y, w), (100, 200, style.width));
+        assert_eq!(h as i32, card_height(&entries));
 
-        assert_eq!(menu.logical_bounds.0, 100);
-        assert_eq!(menu.logical_bounds.1, 200);
-        assert!(menu.logical_bounds.2 >= 200);
-        assert!(menu.logical_bounds.3 >= 80);
-
-        // Outside click
         assert_eq!(menu.hit_test(50, 50), MenuHit::Outside);
         assert_eq!(menu.hit_test(1000, 1000), MenuHit::Outside);
+        let mut row_y = 200 + PAD_Y;
+        for entry in &entries {
+            let expected = if [1, 3].contains(&entry.id) {
+                MenuHit::Item(entry.id)
+            } else {
+                MenuHit::InsideNoAction
+            };
+            assert_eq!(menu.hit_test(150, row_y + entry.height() / 2), expected);
+            row_y += entry.height();
+        }
+    }
 
-        // Inside header or separator
-        assert_eq!(menu.hit_test(150, 210), MenuHit::InsideNoAction);
-
-        // Click on item 1 (Show Pet)
-        assert_eq!(menu.hit_test(150, 245), MenuHit::Item(1));
-
-        // Click on item 3 (Quick Snack)
-        let hit = menu.hit_test(150, 275);
-        assert!(matches!(hit, MenuHit::Item(3) | MenuHit::Item(4)));
+    #[test]
+    fn long_labels_are_shortened_to_fit() {
+        let mut renderer = ContextMenuRenderer::new();
+        let long = "A very long food name that cannot possibly fit into the menu";
+        let buffer = renderer.shape_line(long, 13.0, 90);
+        assert!(text_width(&buffer) <= 90);
     }
 }

@@ -15,6 +15,7 @@ use crate::{
     schedule::ScheduledTask,
     state::World,
     stats::{PetState, Statistics},
+    work::WorkSession,
 };
 
 pub const CURRENT_SAVE_VERSION: u16 = 1;
@@ -37,6 +38,9 @@ pub struct SaveFile {
     pub pet: PetState,
     pub inventory: Vec<InventoryItem>,
     pub buffs: Vec<BuffState>,
+    /// Absent in saves written before work sessions were persisted.
+    #[serde(default)]
+    pub active_work: Option<WorkSession>,
     pub schedule: Vec<ScheduledTask>,
     pub statistics: Statistics,
     pub rng_state: u64,
@@ -53,6 +57,7 @@ impl SaveFile {
             pet: world.pet.clone(),
             inventory: world.inventory.to_items(),
             buffs: world.buffs.clone(),
+            active_work: world.active_work.clone(),
             schedule: world.schedule.clone(),
             statistics: world.statistics.clone(),
             rng_state: world.rng.state(),
@@ -68,6 +73,7 @@ impl SaveFile {
         w.pet.mode = w.pet.cal_mode();
         w.inventory = Inventory::from_items(&self.inventory);
         w.buffs = self.buffs;
+        w.active_work = self.active_work;
         w.schedule = self.schedule;
         w.statistics = self.statistics;
         w.rng = DeterministicRng::from_seed(self.rng_state);

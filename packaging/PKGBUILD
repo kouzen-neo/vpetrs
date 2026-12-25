@@ -2,7 +2,7 @@
 pkgname=vpet-rs-git
 pkgver=r7.0000000
 pkgrel=1
-pkgdesc="Niri-first Wayland desktop pet written in 100% Rust (wlr-layer-shell)"
+pkgdesc="Desktop pet for Wayland (wlr-layer-shell) and X11 written in 100% Rust"
 arch=('x86_64' 'aarch64')
 url="https://github.com/kouzen-neo/vpetrs"
 license=('MIT' 'Apache-2.0')

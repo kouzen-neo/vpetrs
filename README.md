@@ -1,8 +1,8 @@
 # VPetRS
 
-**A Rust rewrite of [VPet-Simulator](https://github.com/LorisYounger/VPet), built Wayland-first for the [niri](https://github.com/YaLTeR/niri) compositor.**
+**A Rust rewrite of [VPet-Simulator](https://github.com/LorisYounger/VPet), for Linux desktops: Wayland (first-class on [niri](https://github.com/YaLTeR/niri)) and X11.**
 
-VPetRS is a from-scratch reimplementation of [LorisYounger/VPet](https://github.com/LorisYounger/VPet) (the C#/WPF virtual desktop pet) written in **100% Rust**. It runs as a native `wlr-layer-shell` surface and has **zero .NET / CoreCLR / Mono / Avalonia dependencies**. It reads the original VPet content packs directly (`.lps` LinePutScript data and PNG animation folders), so you can use the existing `0000_core` assets and data mods without running any C# code.
+VPetRS is a from-scratch reimplementation of [LorisYounger/VPet](https://github.com/LorisYounger/VPet) (the C#/WPF virtual desktop pet) written in **100% Rust**. It runs as a native `wlr-layer-shell` surface, or as an X11 window where layer-shell is unavailable, and has **zero .NET / CoreCLR / Mono / Avalonia dependencies**. It reads the original VPet content packs directly (`.lps` LinePutScript data and PNG animation folders), so you can use the existing `0000_core` assets and data mods without running any C# code.
 
 > **Note:** VPetRS is an independent community project. It is **not** an official VPet product and is not affiliated with or endorsed by the VPet authors. VPet artwork is **not** included in this repository (see [License & Asset Terms](#license--asset-terms)).
 
@@ -35,8 +35,8 @@ VPetRS renders on `zwlr_layer_surface_v1` instead, which fixes all four:
 - **VPet content compatibility:** LinePutScript parser and a `PetLoader` / `GraphInfo`-compatible animation indexer. Supports `A_Start -> B_Loop -> C_End` chains, `Single`, `FoodAnimation`, APNG, and GIF. Content is localized to English through `lang/en/*.lps`.
 - **Interactions:** head/body touch hit zones from `vup.lps`, drag-to-raise with a relaxed dangling pose after holding still, sleep/wake, and speech bubbles shaped with `cosmic-text`.
 - **Movement & physics:** auto-walk with screen-edge bounce, side-hide behind the left/right bezel, wall climbing (`climb.left` / `climb.right`), ceiling crawling (`climb.top.*`), falling with gravity landing, floor crawling, and music-triggered dancing via MPRIS (`playerctl`).
-- **Desktop context menu:** right-clicking the pet opens an Everforest-styled in-surface menu matching Waybar, with cascading submenus for the full scrollable `Food Store` (all 151 foods), the `Backpack`, work/study/play tasks, toggles, and AI chat.
-- **Simulation:** a deterministic 10 Hz core that follows the `GameSave_VPet` formulas (stat caps, leveling, digestion, condition modes), plus feeding, backpack inventory, and timed buffs.
+- **Desktop context menu:** right-clicking the pet opens an Everforest-styled in-surface menu matching Waybar, with stat bars, active buffs, and job progress, plus cascading submenus for the `Store` (filtered by category, with item effects), the `Backpack`, work/study/play tasks, and `Settings`.
+- **Simulation:** a deterministic 10 Hz core that follows the original formulas (stat caps, leveling, digestion, condition modes, work efficiency, timed buffs), plus feeding and a backpack. See [gameplay formulas](docs/gameplay-formulas.md).
 - **AI Chat (LLM):** background AI worker compatible with OpenAI, Ollama, LM Studio, and DeepSeek endpoints (defaults to `http://localhost:20128/v1` with model `9routerall`), supporting both standard JSON and streaming SSE chunks with speech bubble replies.
 - **Crash-safe saves:** MessagePack save files written atomically (`fsync` + rename) with 5 rotating backups and automatic recovery from a corrupt save.
 - **Desktop integration:** StatusNotifierItem tray icon (shows in `waybar`), live TOML config reload, and a Unix-socket IPC CLI (`vpet-rs ctl`, socket mode `0600`, `SO_PEERCRED` check).
@@ -46,7 +46,15 @@ VPetRS renders on `zwlr_layer_surface_v1` instead, which fixes all four:
 
 ## Requirements
 
-- A Wayland compositor that supports `wlr-layer-shell`: niri, Hyprland, sway, river, labwc, Wayfire, and others. GNOME/Mutter is **not** supported.
+- A Linux graphical session (glibc). The backend is chosen automatically:
+
+  | Session | Backend |
+  |---|---|
+  | Wayland with `wlr-layer-shell` (niri, Hyprland, sway, river, labwc, Wayfire, KDE Plasma, ...) | `wayland` |
+  | Wayland without it (GNOME) | `x11`, through XWayland |
+  | X11, any window manager, with or without a compositor | `x11` |
+
+  Force one with `vpet-rs --backend wayland|x11` or `display.backend` in `config.toml`. See [X11 and GNOME notes](docs/troubleshooting.md#6-x11-and-gnome-notes).
 - Rust **1.89+** (stable) and `libwayland-client`.
 - The VPet `0000_core` content pack, which you provide yourself (from your own VPet installation or the [upstream repository](https://github.com/LorisYounger/VPet)).
 
@@ -104,7 +112,7 @@ VPetRS requires the VPet `0000_core` content directory (containing `info.lps` an
 Start the pet daemon and control it from the command line:
 
 ```bash
-vpet-rs                                 # start the layer-shell daemon
+vpet-rs                                 # start the pet daemon
 vpet-rs ctl status                      # stats, mode, layer, output, position (JSON)
 vpet-rs ctl toggle-clickthrough         # toggle click-through
 vpet-rs ctl toggle-selfcare             # toggle auto-feeding when hungry/thirsty
@@ -143,6 +151,7 @@ Optional niri autostart, `layer-rule`, and keybind snippets are in [`packaging/n
 | `vpet-content` | LPS parser, animation indexer, food/text/theme/lang databases, mod scanner |
 | `vpet-render` | `tiny-skia` compositing, frame decoders, LRU cache, chat bubbles |
 | `vpet-wayland` | Layer-shell surface, input region, shm swapchain, pointer, fractional scale |
+| `vpet-x11` | X11 window with the same API: SHAPE input region, RandR monitors, stacking |
 | `vpet-mods` | Data-mod loader (legacy .NET `.dll` plugins are rejected) |
 | `vpet-app` | `vpet-rs` binary: event loop, config, IPC, tray, persistence |
 

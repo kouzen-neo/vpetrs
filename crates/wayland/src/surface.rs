@@ -199,7 +199,7 @@ impl WaylandShell {
         config: SurfaceConfig,
         initial_sprite: Pixmap,
         loop_handle: &LoopHandle<'_, D>,
-        map_shell: fn(&mut D) -> &mut WaylandShell,
+        map_shell: impl Fn(&mut D) -> &mut WaylandShell + 'static,
     ) -> Result<Self, WaylandError>
     where
         D: 'static,

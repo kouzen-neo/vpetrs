@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
-use vpet_core::ModeType;
+use vpet_core::{ModeType, WorkKind, WorkSpec};
 
 use crate::{
     lang::{LangTable, clean_localized_text, contains_cjk},
@@ -255,25 +255,91 @@ impl<T: Copy> PerMode<T> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorkKind {
-    Work,
-    Study,
-    Play,
-}
-
+/// A work, study or play activity together with its unlock level.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkDef {
-    pub kind: WorkKind,
-    pub name: String,
-    pub graph: String,
-    pub money_base: f64,
-    pub strength_food: f64,
-    pub strength_drink: f64,
-    pub feeling: f64,
-    pub time_mins: u32,
-    pub finish_bonus: f64,
+    #[serde(flatten)]
+    pub spec: WorkSpec,
     pub level_limit: u32,
+}
+
+impl std::ops::Deref for WorkDef {
+    type Target = WorkSpec;
+
+    fn deref(&self) -> &WorkSpec {
+        &self.spec
+    }
+}
+
+fn signed_pow(value: f64, exp: f64) -> f64 {
+    value.abs().powf(exp) * value.signum()
+}
+
+impl WorkDef {
+    fn effort(&self) -> f64 {
+        let (f, d, m) = (self.strength_food, self.strength_drink, self.feeling);
+        (signed_pow(f, 1.5) / 3.0
+            + signed_pow(d, 1.5) / 4.0
+            + signed_pow(m, 1.5) / 4.0
+            + f64::from(self.level_limit) / 10.0
+            + signed_pow(f + d + m, 1.5) / 10.0)
+            * 3.0
+    }
+
+    /// Work pays money; study and play pay ten times as much experience.
+    fn reward_scale(&self) -> f64 {
+        if self.kind == WorkKind::Work {
+            1.0
+        } else {
+            10.0
+        }
+    }
+
+    fn max_reward(&self) -> f64 {
+        (1.1 * f64::from(self.level_limit) + 10.0) * 1.2 / (1.0 + self.finish_bonus)
+            * self.reward_scale()
+    }
+
+    fn is_overpowered(&self) -> bool {
+        let gain = signed_pow(
+            (self.money_base.abs() * (1.0 + self.finish_bonus / 2.0) + 1.0) / self.reward_scale(),
+            1.25,
+        );
+        let ratio = gain / self.effort();
+        // NaN (no reward and no effort) counts as balanced, like upstream.
+        ratio < 0.0 || self.money_base.abs() > self.max_reward() || ratio > 1.4
+    }
+
+    /// Derive the reward from the effort (`ExtensionFunction.FixOverLoad`). The original game
+    /// does this for every activity on startup, so the `MoneyBase` in the pack is only a hint.
+    fn balance(&mut self) {
+        self.level_limit = self.level_limit.min(200);
+        self.spec.finish_bonus = self.finish_bonus.clamp(0.0, 2.0);
+        self.spec.time_mins = self.time_mins.max(10);
+        if self.kind == WorkKind::Play && self.feeling > 0.0 {
+            self.spec.feeling = -self.feeling;
+        }
+        let effort = self.effort();
+        if effort > 0.0 {
+            let base = 2.0 * (1.15 * effort.powf(0.8) - 1.0) / (2.0 + self.finish_bonus)
+                * self.reward_scale();
+            let rounded = (base * 10.0).round_ties_even() / 10.0;
+            self.spec.money_base = rounded.min(self.max_reward());
+        }
+        if self.is_overpowered() {
+            let (money, food, drink, feeling, bonus) = match self.kind {
+                WorkKind::Work => (8.0, 3.5, 2.5, 1.0, 0.1),
+                WorkKind::Study => (80.0, 2.0, 2.0, 3.0, 0.2),
+                WorkKind::Play => (18.0, 1.0, 1.5, -1.0, 0.2),
+            };
+            self.level_limit = 0;
+            self.spec.money_base = money;
+            self.spec.strength_food = food;
+            self.spec.strength_drink = drink;
+            self.spec.feeling = feeling;
+            self.spec.finish_bonus = bonus;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -444,18 +510,22 @@ impl PetConfig {
                     "play" => WorkKind::Play,
                     _ => WorkKind::Work,
                 };
-                cfg.works.push(WorkDef {
-                    kind,
-                    name: line.get("Name").unwrap_or_default().to_owned(),
-                    graph: line.get("Graph").unwrap_or_default().to_ascii_lowercase(),
-                    money_base: line.get_f64("MoneyBase").unwrap_or(0.0),
-                    strength_food: line.get_f64("StrengthFood").unwrap_or(0.0),
-                    strength_drink: line.get_f64("StrengthDrink").unwrap_or(0.0),
-                    feeling: line.get_f64("Feeling").unwrap_or(0.0),
-                    time_mins: line.get_u32("Time").unwrap_or(10),
-                    finish_bonus: line.get_f64("FinishBonus").unwrap_or(0.0),
+                let mut work = WorkDef {
+                    spec: WorkSpec {
+                        kind,
+                        name: line.get("Name").unwrap_or_default().to_owned(),
+                        graph: line.get("Graph").unwrap_or_default().to_ascii_lowercase(),
+                        money_base: line.get_f64("MoneyBase").unwrap_or(0.0),
+                        strength_food: line.get_f64("StrengthFood").unwrap_or(0.0),
+                        strength_drink: line.get_f64("StrengthDrink").unwrap_or(0.0),
+                        feeling: line.get_f64("Feeling").unwrap_or(0.0),
+                        time_mins: line.get_u32("Time").unwrap_or(10),
+                        finish_bonus: line.get_f64("FinishBonus").unwrap_or(0.0),
+                    },
                     level_limit: line.get_u32("LevelLimit").unwrap_or(0),
-                });
+                };
+                work.balance();
+                cfg.works.push(work);
             } else if line.name.eq_ignore_ascii_case("move") {
                 cfg.moves.push(MoveDef {
                     graph: line.get("graph").unwrap_or_default().to_ascii_lowercase(),
@@ -488,7 +558,7 @@ impl PetConfig {
 
         for work in &mut self.works {
             let wname = clean_localized_text(lang.translate(locale, &work.name));
-            work.name = if enforce_non_cjk && contains_cjk(&wname) {
+            work.spec.name = if enforce_non_cjk && contains_cjk(&wname) {
                 work.graph.clone()
             } else {
                 wname
@@ -524,6 +594,14 @@ impl AnimationIndex {
             return;
         }
         walk_graph_dir(pet_id, startup_dir, startup_dir, &mut self.entries);
+    }
+
+    /// Drop the New Year start-up clips, which would otherwise be picked on any day.
+    pub fn remove_new_year_startup(&mut self) {
+        self.entries.retain(|e| {
+            e.graph_type != GraphType::StartUp
+                || !e.source_folder.to_ascii_lowercase().contains("newyear")
+        });
     }
 
     #[must_use]
@@ -1087,14 +1165,11 @@ mod tests {
 
     #[test]
     fn indexes_real_vup_pet_animations_when_present() {
-        let vup_dir =
-            Path::new("/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core/pet/vup");
-        let vup_lps = Path::new(
-            "/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core/pet/vup.lps",
-        );
-        if !vup_dir.exists() {
+        let Some(core) = crate::testing::core_dir() else {
             return;
-        }
+        };
+        let vup_dir = &core.join("pet/vup");
+        let vup_lps = &core.join("pet/vup.lps");
 
         let doc = LpsDocument::parse_file(vup_lps).unwrap();
         let cfg = PetConfig::from_lps(&doc);

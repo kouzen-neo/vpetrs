@@ -70,6 +70,7 @@ pub struct StatusData {
     pub auto_work: bool,
     pub ai_enabled: bool,
     pub ai_model: String,
+    pub backend: String,
     pub visible: bool,
     pub click_through: bool,
     pub layer: String,

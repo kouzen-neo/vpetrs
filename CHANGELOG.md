@@ -8,13 +8,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **X11 Backend (`vpet-x11`)**:
+  - The pet now also runs on X11 desktops, with or without a compositor, and on Wayland compositors without `wlr-layer-shell` such as GNOME (through XWayland). It keeps dragging, click-through on transparent pixels, the context menu, multi-monitor output selection, and `top` / `overlay` behavior around fullscreen windows.
+  - The backend is detected at startup. Override it with `--backend wayland|x11` or `display.backend`; `ctl status` reports it.
+
 - **Wallet Balance Command (`vpet-app`)**:
   - Added `vpet-rs ctl money <amount>` (alias `set-money`) to set the pet's wallet balance directly for testing or sandbox play.
 
 - **Relaxed Static Pose While Held (`vpet-app`)**:
   - After holding the pet still for 1.4 seconds, she now switches from the paddling `Raised_Dynamic` loop to the relaxed blinking `Raised_Static` pose, and resumes paddling as soon as she is moved again.
 
+### Changed
+
+- **Gameplay Now Follows the Original Formulas**:
+  - Hunger, thirst, stamina, mood, sleep, petting, and condition modes use the original 15-second logic step, checked against the original C# code.
+  - Work, study, and play pay by efficiency: a well-fed pet earns up to 1.7x, a starving one 0.3x. Study and play no longer cost money. Stopping early keeps the earnings, and an ill pet stops by itself.
+  - All 62 buffs of the content pack work, with their real effects.
+  - Holiday foods are only sold around their holiday. New pets start with $1000.
+- **Livelier Animations**: a happy pet hurries and one in poor condition drags its feet, an ill pet stays put, `StateTwo` clips play, and New Year start-up clips only appear in season. A hungry or thirsty pet asks for food with the original lines.
+- **Redesigned Context Menu (`vpet-render`, `vpet-app`)**:
+  - The header shows level, condition, bars for EXP and every stat, active buffs, and the progress and earnings of the current job.
+  - The store filters by category and shows the effects of the item under the pointer. Works list their duration and best reward, and locked ones their level.
+  - Toggles moved into a `Settings` submenu, long labels are shortened instead of overlapping, and the font falls back to common system fonts.
+  - The tray menu has matching names and a separate `Functional` category.
+
 ### Fixed
+
+- **Level Up**: leveling up through work or study now plays the animation.
+
+- **Work Sessions (`vpet-core`, `vpet-app`)**:
+  - The work, study, or play session in progress is saved and resumed after a restart instead of being lost.
+  - Running out of money no longer counts as completed work or shows "Work completed!".
+- **Digestion Speed (`vpet-core`)**: buffered nutrients are released every 5 seconds at any `simulation.tick_hz`, not every 50 ticks.
+- **Freeze on AI Config Reload and Quit (`vpet-app`, `vpet-render`)**: background workers are no longer waited for, so a slow AI endpoint cannot freeze the pet.
+- **Chat Prompt (`vpet-app`)**: `fuzzel` is skipped where it cannot work (no layer-shell).
+- **Dependencies**: updated `cookie`, `serde_json`, `url`, and `rustix` for RustSec advisories.
 
 - **Ceiling Fall Landing and Climb Loop Completion (`vpet-app`)**:
   - Falling now ends cleanly when the pet reaches the floor and returns to idle instead of looping at the bottom of the screen.

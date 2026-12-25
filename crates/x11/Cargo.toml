@@ -1,0 +1,17 @@
+[package]
+name = "vpet-x11"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+calloop.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+vpet-render.workspace = true
+vpet-wayland.workspace = true
+x11rb.workspace = true
+
+[dev-dependencies]
+x11rb = { workspace = true, features = ["xtest"] }

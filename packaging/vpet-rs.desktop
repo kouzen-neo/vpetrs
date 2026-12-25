@@ -2,9 +2,9 @@
 Type=Application
 Name=VPetRust
 GenericName=Desktop Pet
-Comment=Niri-first Wayland layer-shell desktop pet written in pure Rust
+Comment=Desktop pet for Wayland and X11 written in pure Rust
 Exec=vpet-rs
 Terminal=false
 Categories=Utility;Amusement;
 StartupNotify=false
-Keywords=vpet;pet;wayland;niri;layer-shell;
+Keywords=vpet;pet;wayland;x11;niri;layer-shell;

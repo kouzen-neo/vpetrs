@@ -288,14 +288,12 @@ fn mode_name_capitalized(mode: ModeType) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use image::{Delay, Frame, codecs::gif::GifEncoder};
 
     use super::*;
 
     #[test]
-    fn decodes_real_vup_png_sequence_and_synthetic_gif() {
+    fn decodes_synthetic_gif() {
         let tmp = std::env::temp_dir().join(format!("vpet_rs_gif_test_{}.gif", std::process::id()));
         {
             let file = File::create(&tmp).unwrap();
@@ -319,60 +317,58 @@ mod tests {
         assert_eq!(gif_clip.frames.len(), 2);
         assert_eq!(gif_clip.frames[0].pixmap.width(), 32);
         let _ = std::fs::remove_file(&tmp);
+    }
 
-        let vup_default = Path::new(
-            "/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core/pet/vup/Default/Nomal/1",
-        );
-        if vup_default.is_dir() {
-            let files = [
-                FrameFile {
-                    path: vup_default.join("_000_250.png"),
-                    duration_ms: 250,
-                },
-                FrameFile {
-                    path: vup_default.join("_001_125.png"),
-                    duration_ms: 125,
-                },
-            ];
-            let start = std::time::Instant::now();
-            let clip = decode_png_sequence("default_nomal_1", &files, 250).unwrap();
-            assert_eq!(clip.frames.len(), 2);
-            assert_eq!(clip.byte_size, 2 * 250 * 250 * 4);
-            assert!(start.elapsed().as_millis() < 2_000);
-        }
+    #[test]
+    fn decodes_real_vup_animations() {
+        let Some(core) = vpet_content::testing::core_dir() else {
+            return;
+        };
+        let vup_default = core.join("pet/vup/Default/Nomal/1");
+        let files = [
+            FrameFile {
+                path: vup_default.join("_000_250.png"),
+                duration_ms: 250,
+            },
+            FrameFile {
+                path: vup_default.join("_001_125.png"),
+                duration_ms: 125,
+            },
+        ];
+        let start = std::time::Instant::now();
+        let clip = decode_png_sequence("default_nomal_1", &files, 250).unwrap();
+        assert_eq!(clip.frames.len(), 2);
+        assert_eq!(clip.byte_size, 2 * 250 * 250 * 4);
+        assert!(start.elapsed().as_millis() < 2_000);
 
-        let vup_dir =
-            Path::new("/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core/pet/vup");
-        if vup_dir.is_dir() {
-            let idx = vpet_content::AnimationIndex::scan_pet_dir("vup", vup_dir);
-            for name in ["drink", "eat", "gift"] {
-                for mode in [
-                    ModeType::Nomal,
-                    ModeType::Happy,
-                    ModeType::PoorCondition,
-                    ModeType::Ill,
-                ] {
-                    let entry = idx
-                        .pick(
-                            vpet_content::GraphType::Common,
-                            Some(name),
-                            vpet_content::AnimatType::Single,
-                            mode,
-                            0,
-                        )
-                        .unwrap_or_else(|| {
-                            panic!("failed to find {name} animation for mode {:?}", mode)
-                        });
-                    let clip =
-                        decode_animation_source(name, &entry.source, 250).unwrap_or_else(|e| {
-                            panic!("failed to decode {name} for mode {:?}: {}", mode, e)
-                        });
-                    assert!(
-                        !clip.frames.is_empty(),
-                        "{name} clip for mode {:?} had 0 frames",
-                        mode
-                    );
-                }
+        let vup_dir = &core.join("pet/vup");
+        let idx = vpet_content::AnimationIndex::scan_pet_dir("vup", vup_dir);
+        for name in ["drink", "eat", "gift"] {
+            for mode in [
+                ModeType::Nomal,
+                ModeType::Happy,
+                ModeType::PoorCondition,
+                ModeType::Ill,
+            ] {
+                let entry = idx
+                    .pick(
+                        vpet_content::GraphType::Common,
+                        Some(name),
+                        vpet_content::AnimatType::Single,
+                        mode,
+                        0,
+                    )
+                    .unwrap_or_else(|| {
+                        panic!("failed to find {name} animation for mode {:?}", mode)
+                    });
+                let clip = decode_animation_source(name, &entry.source, 250).unwrap_or_else(|e| {
+                    panic!("failed to decode {name} for mode {:?}: {}", mode, e)
+                });
+                assert!(
+                    !clip.frames.is_empty(),
+                    "{name} clip for mode {:?} had 0 frames",
+                    mode
+                );
             }
         }
     }

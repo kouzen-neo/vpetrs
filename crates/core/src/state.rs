@@ -7,12 +7,12 @@ use thiserror::Error;
 
 use crate::{
     ModeType,
-    buff::BuffState,
+    buff::{BuffEffect, BuffState, activity},
     item::{FoodEffect, Inventory},
     rng::DeterministicRng,
     schedule::ScheduledTask,
     stats::{PetState, Statistics},
-    work::WorkSession,
+    work::{WorkEnd, WorkKind, WorkReport, WorkSession},
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -21,7 +21,14 @@ pub enum ActionError {
     InsufficientFunds,
     #[error("pet level {current} is below required level {required}")]
     LevelTooLow { current: u32, required: u32 },
+    #[error("too sick to work, needs medicine and rest first")]
+    TooIll,
 }
+
+/// Simulated seconds between two [`World::logic_step`] calls (`Setting.LogicInterval`).
+const LOGIC_PERIOD_SECS: f64 = 15.0;
+/// Simulated time credited per logic step (`Main.FunctionSpend(0.05)`).
+const TIME_PASS: f64 = 0.05;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct World {
@@ -34,7 +41,9 @@ pub struct World {
     pub statistics: Statistics,
     pub rng: DeterministicRng,
     pub output_positions: BTreeMap<String, (i32, i32)>,
-    digest_tick_acc: u32,
+    logic_acc_secs: f64,
+    /// Simulated seconds since the owner last interacted; mood drops once it exceeds a minute.
+    since_interaction_secs: f64,
 }
 
 impl Default for World {
@@ -56,24 +65,40 @@ impl World {
             statistics: Statistics::default(),
             rng: DeterministicRng::from_seed(seed),
             output_positions: BTreeMap::new(),
-            digest_tick_acc: 0,
+            logic_acc_secs: 0.0,
+            since_interaction_secs: 0.0,
         }
     }
 
+    /// Combined buff modifiers for the given [`activity`] bit.
     #[must_use]
-    pub fn exp_multiplier(&self) -> f64 {
-        self.buffs
-            .iter()
-            .fold(1.0, |acc, b| acc * b.exp_multiplier)
-            .clamp(0.1, 10.0)
+    pub fn modifiers(&self, current: u32) -> BuffEffect {
+        BuffEffect::combined(self.buffs.iter().map(|b| &b.effect), current)
     }
 
-    #[must_use]
-    pub fn decay_multiplier(&self) -> f64 {
-        self.buffs
-            .iter()
-            .fold(1.0, |acc, b| acc * b.decay_multiplier)
-            .clamp(0.1, 5.0)
+    const fn current_activity(&self) -> u32 {
+        match &self.active_work {
+            Some(w) => match w.spec.kind {
+                WorkKind::Work => activity::WORK,
+                WorkKind::Study => activity::STUDY,
+                WorkKind::Play => activity::PLAY,
+            },
+            None if self.pet.sleeping => activity::SLEEP,
+            None => activity::IDLE,
+        }
+    }
+
+    /// Drop expired buffs and derive the attribute caps from the remaining ones.
+    fn refresh_buffs(&mut self, now_unix: i64) {
+        self.buffs.retain(|b| !b.is_expired(now_unix));
+        let m = self.modifiers(self.current_activity());
+        self.pet.attr_limit_strength = m.strength_max;
+        self.pet.attr_limit_feeling = m.feeling_max;
+    }
+
+    /// Record that the owner paid attention to the pet, which keeps its mood from dropping.
+    pub const fn note_interaction(&mut self) {
+        self.since_interaction_secs = 0.0;
     }
 
     /// Feed `food` from inventory if owned, otherwise purchase with `pet.money`.
@@ -85,59 +110,63 @@ impl World {
             self.pet.money = (self.pet.money - food.price.max(0.0)).max(0.0);
         }
 
-        let gained_levels = self.pet.add_exp(food.exp * self.exp_multiplier());
-        let half_s = food.strength * 0.5;
+        self.note_interaction();
+        // A new buff already counts for the food that grants it.
+        if food.buff_time_mins > 0 {
+            for grant in &food.buffs {
+                self.buffs.retain(|b| b.id != grant.id);
+                self.buffs.push(BuffState::from_grant(
+                    grant,
+                    &food.name,
+                    now_unix,
+                    food.buff_time_mins,
+                ));
+            }
+        }
+        self.refresh_buffs(now_unix);
+        let m = self.modifiers(activity::TAKE_ITEM);
+        // Buffs only strengthen benefits; side effects keep their full size.
+        let gain = |value: f64, factor: f64| if value > 0.0 { value * factor } else { value };
+
+        let gained_levels = self.pet.add_exp(gain(food.exp, m.experience));
+        let half_s = gain(food.strength, m.strength) * 0.5;
         self.pet.add_strength(half_s);
         self.pet.store_strength += half_s;
 
-        let half_f = food.strength_food * 0.5;
+        let half_f = gain(food.strength_food, m.food) * 0.5;
         self.pet.add_food(half_f);
         self.pet.store_strength_food += half_f;
 
-        let half_d = food.strength_drink * 0.5;
+        let half_d = gain(food.strength_drink, m.drink) * 0.5;
         self.pet.add_drink(half_d);
         self.pet.store_strength_drink += half_d;
 
-        self.pet.add_feeling(food.feeling);
-        self.pet.add_health(food.health);
-        self.pet.add_likability(food.likability);
-
-        if let Some(buff_tag) = &food.buff_id
-            && food.buff_time_mins > 0
-        {
-            self.buffs.retain(|b| &b.id != buff_tag);
-            self.buffs.push(BuffState::from_food_tag(
-                buff_tag,
-                &food.name,
-                now_unix,
-                food.buff_time_mins,
-            ));
-        }
+        self.pet.add_feeling(gain(food.feeling, m.feeling));
+        self.pet.add_health(gain(food.health, m.health));
+        self.pet.add_likability(gain(food.likability, m.likability));
 
         self.pet.mode = self.pet.cal_mode();
         self.statistics.times_fed += 1;
         Ok(gained_levels)
     }
 
-    pub fn pet_head(&mut self) -> ModeType {
-        self.pet.add_feeling(1.5);
-        self.pet.add_likability(0.4);
-        let _ = self.pet.add_exp(1.0 * self.exp_multiplier());
+    /// Head pat, body touch, or cheek pinch (`Main.ApplyTouchAttributes`): trades a little
+    /// stamina for mood. Returns whether the touch had an effect.
+    pub fn touch(&mut self) -> bool {
+        self.note_interaction();
         self.statistics.times_petted += 1;
+        if self.pet.strength < 10.0 || self.pet.feeling >= self.pet.feeling_max() {
+            return false;
+        }
+        let m = self.modifiers(self.current_activity());
+        self.pet.add_strength(-2.0 * m.strength_cost);
+        self.pet.add_feeling(m.feeling);
         self.pet.mode = self.pet.cal_mode();
-        self.pet.mode
-    }
-
-    pub fn pet_body(&mut self) -> ModeType {
-        self.pet.add_feeling(1.0);
-        self.pet.add_likability(0.25);
-        let _ = self.pet.add_exp(1.0 * self.exp_multiplier());
-        self.statistics.times_petted += 1;
-        self.pet.mode = self.pet.cal_mode();
-        self.pet.mode
+        true
     }
 
     pub fn set_sleeping(&mut self, sleeping: bool) {
+        self.note_interaction();
         self.pet.sleeping = sleeping;
         if sleeping {
             self.active_work = None;
@@ -155,84 +184,242 @@ impl World {
                 required: required_level,
             });
         }
+        if self.pet.mode == ModeType::Ill {
+            return Err(ActionError::TooIll);
+        }
+        self.note_interaction();
         self.pet.sleeping = false;
         self.active_work = Some(session);
         Ok(())
     }
 
-    pub fn cancel_work(&mut self) -> Option<WorkSession> {
-        self.active_work.take()
+    /// Stop the current activity early. What was earned so far is kept, without the bonus.
+    pub fn cancel_work(&mut self) -> Option<WorkReport> {
+        self.active_work.take().map(|w| w.report(WorkEnd::Canceled))
     }
 
     /// Advance the world deterministically by `dt_secs` (standard: `0.1` s at 10 Hz).
-    pub fn tick(&mut self, dt_secs: f64, now_unix: i64) {
+    /// Returns a report if the active work session ended during this tick.
+    pub fn tick(&mut self, dt_secs: f64, now_unix: i64) -> Option<WorkReport> {
         let dt = dt_secs.clamp(0.0, 60.0);
         self.statistics.ticks_simulated += 1;
-
-        // 1. Prune expired buffs immediately and recompute multipliers.
-        self.buffs.retain(|b| !b.is_expired(now_unix));
-        let decay_mult = self.decay_multiplier();
-        let exp_mult = self.exp_multiplier();
-
-        // 2. Digest buffered nutrients every ~5 seconds (50 ticks at 10 Hz).
-        self.digest_tick_acc += 1;
-        if self.digest_tick_acc >= 50 {
-            self.digest_tick_acc = 0;
-            self.pet.store_take();
+        self.since_interaction_secs += dt;
+        self.refresh_buffs(now_unix);
+        if let Some(work) = &mut self.active_work {
+            work.remaining_secs = (work.remaining_secs - dt).max(0.0);
         }
 
-        // 3. Activity metabolism & rewards.
-        if let Some(mut work) = self.active_work.take() {
-            let step = dt.min(work.remaining_secs.max(0.0));
-            let mins = step / 60.0;
-            let money_delta = work.money_per_min * mins;
-
-            if money_delta < 0.0 && self.pet.money < money_delta.abs() {
-                // Out of money to pay for study/play tuition -> cancel work!
-                self.pet.money = 0.0;
-                self.statistics.works_completed += 1;
-            } else {
-                self.pet.money = (self.pet.money + money_delta).max(0.0);
-                let _ = self.pet.add_exp(work.exp_per_min * mins * exp_mult);
-                self.pet
-                    .add_food(-work.food_cost_per_min * mins * decay_mult);
-                self.pet
-                    .add_drink(-work.drink_cost_per_min * mins * decay_mult);
-                self.pet.add_feeling(-work.feeling_cost_per_min * mins);
-                work.remaining_secs -= step;
-
-                if work.is_finished() {
-                    let bonus_mins = work.total_secs / 60.0;
-                    if work.money_per_min > 0.0 {
-                        self.pet.money += work.money_per_min * bonus_mins * work.finish_bonus;
-                    }
-                    self.statistics.works_completed += 1;
-                } else {
-                    self.active_work = Some(work);
-                }
-            }
-        } else if self.pet.sleeping {
-            // Sleeping restores stamina and health; hunger and thirst do not drop.
-            self.pet.add_strength(0.40 * dt);
-            if self.pet.health < 100.0 {
-                self.pet.add_health(0.08 * dt);
-            }
-        } else {
-            // Passive desktop idle metabolism.
-            self.pet.add_strength(-0.015 * dt * decay_mult);
-            self.pet.add_food(-0.025 * dt * decay_mult);
-            self.pet.add_drink(-0.030 * dt * decay_mult);
-            self.pet.add_feeling(-0.012 * dt * decay_mult);
-            if self.pet.strength_food <= 0.0 || self.pet.strength_drink <= 0.0 {
-                self.pet.add_health(-0.015 * dt);
-            } else if self.pet.strength_food > 50.0
-                && self.pet.strength_drink > 50.0
-                && self.pet.health < 100.0
-            {
-                self.pet.add_health(0.03 * dt);
-            }
+        // Stats change every 15 simulated seconds, whatever the tick rate. The epsilon absorbs
+        // rounding so that 150 ticks of 0.1 s make exactly one step.
+        self.logic_acc_secs += dt;
+        while self.logic_acc_secs + 1e-6 >= LOGIC_PERIOD_SECS {
+            self.logic_acc_secs = (self.logic_acc_secs - LOGIC_PERIOD_SECS).max(0.0);
+            self.logic_step();
         }
-
         self.pet.mode = self.pet.cal_mode();
+
+        let mut work = self.active_work.take()?;
+        if work.is_finished() {
+            let bonus = work.earned * work.spec.finish_bonus;
+            self.pay(work.spec.kind, bonus);
+            work.earned += bonus;
+            self.statistics.works_completed += 1;
+            return Some(work.report(WorkEnd::Completed));
+        }
+        if self.pet.mode == ModeType::Ill {
+            return Some(work.report(WorkEnd::TooIll));
+        }
+        self.active_work = Some(work);
+        None
+    }
+
+    fn pay(&mut self, kind: WorkKind, amount: f64) {
+        match kind {
+            WorkKind::Work => self.pet.money += amount,
+            WorkKind::Study | WorkKind::Play => {
+                let _ = self.pet.add_exp(amount);
+            }
+        }
+    }
+
+    /// 1 or 2, like upstream `Function.Rnd.Next(1, 3)`.
+    fn roll_health_bonus(&mut self) -> f64 {
+        if self.rng.next_u64() & 1 == 0 {
+            1.0
+        } else {
+            2.0
+        }
+    }
+
+    /// One metabolism step (`Main.FunctionSpend`).
+    fn logic_step(&mut self) {
+        let m = self.modifiers(self.current_activity());
+        self.pet.store_take();
+
+        let idle_mins = self.since_interaction_secs / 60.0;
+        let mood_drop = if idle_mins < 1.0 {
+            0.0
+        } else {
+            (idle_mins.sqrt() * TIME_PASS / 4.0).min(self.pet.feeling_max() / 800.0)
+        };
+        let max = self.pet.strength_max();
+        let (sm25, sm50, sm60, sm75) = (max * 0.25, max * 0.5, max * 0.6, max * 0.75);
+
+        if let Some(mut work) = self.active_work.take() {
+            self.work_step(&mut work, &m, mood_drop, sm25, sm60);
+            self.active_work = Some(work);
+        } else if self.pet.sleeping {
+            // Sleeping slowly restores everything except mood, which stays as it is.
+            self.pet.add_strength(TIME_PASS * 2.0 * m.strength);
+            self.pet.add_food(TIME_PASS * m.food);
+            if self.pet.strength_food <= sm25 {
+                self.pet.add_food(TIME_PASS * m.food);
+            } else if self.pet.strength_food >= sm75 {
+                self.pet.add_health(TIME_PASS * 2.0 * m.health);
+            }
+            self.pet.add_drink(TIME_PASS * m.drink);
+            if self.pet.strength_drink >= sm25 {
+                self.pet.add_drink(TIME_PASS * m.drink);
+            }
+            self.note_interaction();
+        } else {
+            let mut add_health = -2.0;
+            if self.pet.strength_food >= sm50 {
+                self.pet
+                    .spend_needs(TIME_PASS * m.food_cost, 0.0, 0.0, m.health_cost);
+                self.pet.add_strength(TIME_PASS * m.strength);
+                if self.pet.strength_food >= sm75 {
+                    add_health += self.roll_health_bonus();
+                }
+            } else if self.pet.strength_food <= sm25 {
+                let loss = self.rng.next_f64_unit() * TIME_PASS * m.health_cost;
+                self.pet.add_health(-loss);
+                add_health -= 2.0;
+            }
+            if self.pet.strength_drink >= sm50 {
+                self.pet
+                    .spend_needs(0.0, TIME_PASS * m.drink_cost, 0.0, m.health_cost);
+                self.pet.add_strength(TIME_PASS * m.strength);
+                if self.pet.strength_drink >= sm75 {
+                    add_health += self.roll_health_bonus();
+                }
+            } else if self.pet.strength_drink <= sm25 {
+                let loss = self.rng.next_f64_unit() * TIME_PASS * m.health_cost;
+                self.pet.add_health(-loss);
+                add_health -= 2.0;
+            }
+            if add_health > 0.0 {
+                self.pet.add_health(add_health * TIME_PASS * m.health);
+            }
+            self.pet.spend_needs(
+                TIME_PASS * m.food_cost,
+                TIME_PASS * m.drink_cost,
+                mood_drop * m.feeling_cost,
+                m.health_cost,
+            );
+        }
+
+        // A good mood builds affection and health; a bad one costs affection.
+        let _ = self.pet.add_exp(TIME_PASS * m.experience);
+        let feeling_max = self.pet.feeling_max();
+        if self.pet.feeling >= feeling_max * 0.75 {
+            if self.pet.feeling >= feeling_max * 0.90 {
+                self.pet.add_likability(TIME_PASS * m.likability);
+            }
+            let _ = self.pet.add_exp(TIME_PASS * 2.0 * m.experience);
+            self.pet.add_health(TIME_PASS * m.health);
+        } else if self.pet.feeling <= 25.0 {
+            self.pet.add_likability(-TIME_PASS);
+            let _ = self.pet.add_exp(-TIME_PASS);
+        }
+        if self.pet.strength_drink <= sm25 {
+            let _ = self.pet.add_exp(-TIME_PASS);
+        }
+    }
+
+    /// The better fed and rested the pet is, the more it earns per step (`0.3x` to `1.7x`).
+    fn work_step(
+        &mut self,
+        work: &mut WorkSession,
+        m: &BuffEffect,
+        mood_drop: f64,
+        sm25: f64,
+        sm60: f64,
+    ) {
+        let spec = &work.spec;
+        let mut need_food = TIME_PASS * spec.strength_food;
+        let mut need_drink = TIME_PASS * spec.strength_drink;
+        let mut efficiency = 0.0;
+        let mut add_health = -2.0;
+
+        // Spare stamina covers part of the hunger and thirst.
+        let (stamina_food, stamina_drink) = (need_food * 0.3, need_drink * 0.3);
+        if self.pet.strength > sm25 + stamina_food + stamina_drink {
+            self.pet
+                .add_strength(-(stamina_food + stamina_drink) * m.strength_cost);
+            efficiency += 0.1;
+            need_food -= stamina_food;
+            need_drink -= stamina_drink;
+        }
+
+        if self.pet.strength_food <= sm25 {
+            self.pet
+                .spend_needs(need_food / 2.0 * m.food_cost, 0.0, 0.0, m.health_cost);
+            efficiency += 0.2;
+            if self.pet.strength >= need_food {
+                self.pet.add_strength(-need_food * m.strength_cost);
+                efficiency += 0.1;
+            }
+            add_health -= 2.0;
+        } else {
+            self.pet
+                .spend_needs(need_food * m.food_cost, 0.0, 0.0, m.health_cost);
+            efficiency += 0.4;
+            if self.pet.strength_food >= sm60 {
+                add_health += self.roll_health_bonus();
+                efficiency += 0.1;
+            }
+        }
+        if self.pet.strength_drink <= sm25 {
+            self.pet
+                .spend_needs(0.0, need_drink / 2.0 * m.drink_cost, 0.0, m.health_cost);
+            efficiency += 0.2;
+            if self.pet.strength >= need_drink {
+                self.pet.add_strength(-need_drink * m.strength_cost);
+                efficiency += 0.1;
+            }
+            add_health -= 2.0;
+        } else {
+            self.pet
+                .spend_needs(0.0, need_drink * m.drink_cost, 0.0, m.health_cost);
+            efficiency += 0.4;
+            if self.pet.strength_drink >= sm60 {
+                add_health += self.roll_health_bonus();
+                efficiency += 0.1;
+            }
+        }
+        if add_health > 0.0 {
+            self.pet.add_health(add_health * TIME_PASS * m.health);
+        }
+
+        let factor = match spec.kind {
+            WorkKind::Work => m.money,
+            WorkKind::Study | WorkKind::Play => m.experience,
+        };
+        let earned = (TIME_PASS * spec.money_base * (2.0 * efficiency - 0.5)).max(0.0) * factor;
+        let feeling = if spec.kind == WorkKind::Play {
+            self.note_interaction();
+            let factor = if spec.feeling > 0.0 {
+                m.feeling_cost
+            } else {
+                m.feeling
+            };
+            spec.feeling * TIME_PASS * factor
+        } else {
+            mood_drop * (0.5 + spec.feeling / 2.0) * m.feeling_cost
+        };
+        self.pay(work.spec.kind, earned);
+        work.earned += earned;
+        self.pet.spend_needs(0.0, 0.0, feeling, m.health_cost);
     }
 }

@@ -11,6 +11,7 @@ use tracing::warn;
 
 use crate::{
     anim::{AnimationIndex, PetConfig, natural_path_cmp},
+    buff::BuffDatabase,
     food::FoodDatabase,
     lang::{LangTable, clean_localized_text, contains_cjk},
     lps::LpsDocument,
@@ -34,6 +35,7 @@ pub struct ContentDatabase {
     pub pets: BTreeMap<String, PetConfig>,
     pub animations: BTreeMap<String, AnimationIndex>,
     pub foods: FoodDatabase,
+    pub buffs: BuffDatabase,
     pub texts: TextDatabase,
     pub themes: BTreeMap<String, ThemeDef>,
     pub lang: LangTable,
@@ -44,9 +46,10 @@ impl ContentDatabase {
     /// Load either a single mod root (such as `.../0000_core`) or a parent `mod/` directory
     /// containing `0000_core` plus additional mod folders.
     #[must_use]
-    pub fn load_root(path: &Path) -> Self {
+    pub fn load_root(path: &Path, locale: &str) -> Self {
         let mut db = Self::default();
         db.merge_root(path);
+        db.localize(locale);
         db
     }
 
@@ -57,7 +60,6 @@ impl ContentDatabase {
         }
         if path.join("info.lps").is_file() || path.join("pet").is_dir() {
             self.load_single_mod(path);
-            self.localize("en");
             return;
         }
 
@@ -92,7 +94,6 @@ impl ContentDatabase {
         for dir in dirs {
             self.load_single_mod(&dir);
         }
-        self.localize("en");
     }
 
     /// Localize all loaded pets, foods, dialogues, themes, and mod descriptions into `locale`.
@@ -118,6 +119,8 @@ impl ContentDatabase {
             };
         }
         self.foods.localize(&self.lang, locale);
+        self.buffs.localize(&self.lang, locale);
+        self.foods.resolve_buffs(&self.buffs);
         self.texts.localize(&self.lang, locale);
     }
 
@@ -199,7 +202,10 @@ impl ContentDatabase {
         if text_dir.is_dir() {
             for lps_file in list_lps_files(&text_dir) {
                 match LpsDocument::parse_file(&lps_file) {
-                    Ok(doc) => self.texts.load_lps_doc(&doc),
+                    Ok(doc) => {
+                        self.texts.load_lps_doc(&doc);
+                        self.buffs.load_lps_doc(&doc);
+                    }
                     Err(err) => self.record_warn(err.to_string()),
                 }
             }
@@ -290,7 +296,7 @@ mod tests {
         )
         .unwrap();
 
-        let db = ContentDatabase::load_root(&tmp);
+        let db = ContentDatabase::load_root(&tmp, "en");
         assert_eq!(db.mods.len(), 2);
         assert_eq!(db.mods[0].folder_name, "0000_core");
         assert_eq!(db.mods[1].folder_name, "0010_custom");
@@ -304,12 +310,11 @@ mod tests {
 
     #[test]
     fn scans_real_0000_core_pack_and_translates_all_strings_to_english() {
-        let root = Path::new("/home/kouzen/Documents/VPet/VPet-Simulator.Windows/mod/0000_core");
-        if !root.exists() {
+        let Some(root) = crate::testing::core_dir() else {
             return;
-        }
+        };
 
-        let db = ContentDatabase::load_root(root);
+        let db = ContentDatabase::load_root(&root, "en");
         assert!(db.pets.contains_key("vup"));
         assert!(db.animations.get("vup").is_some_and(|a| a.len() > 150));
         assert_eq!(db.foods.len(), 151);
@@ -317,6 +322,29 @@ mod tests {
         assert!(db.foods.get("Cola").is_some());
         assert!(!db.texts.click_texts().is_empty());
         assert!(db.themes.contains_key("default"));
+        assert_eq!(db.buffs.len(), 62);
+        let granted = db
+            .foods
+            .all()
+            .iter()
+            .filter(|f| !f.buffs.is_empty())
+            .count();
+        let tagged = db
+            .foods
+            .all()
+            .iter()
+            .filter(|f| !f.buff_ids.is_empty())
+            .count();
+        assert_eq!(granted, tagged);
+        assert!(granted > 60, "{granted} foods with buffs");
+        assert!(
+            db.foods
+                .all()
+                .iter()
+                .filter(|f| f.holiday.is_some())
+                .count()
+                > 15
+        );
 
         // Verify zero Chinese / CJK characters remain in localized English databases.
         for f in db.foods.all() {

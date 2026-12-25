@@ -50,7 +50,7 @@ impl PetState {
             level: 1,
             level_max: 0,
             exp: 0.0,
-            money: 100.0,
+            money: 1000.0,
             strength: 100.0,
             store_strength: 0.0,
             strength_food: 100.0,
@@ -77,21 +77,19 @@ impl PetState {
         f64::from(lv.saturating_mul(200).saturating_sub(100).max(100))
     }
 
+    fn cap_base(&self) -> f64 {
+        f64::from(self.level.max(1) * (1 + self.level_max)).powf(0.75)
+    }
+
     #[must_use]
     pub fn strength_max(&self) -> f64 {
-        let scale = f64::from(self.level.max(1) * (1 + self.level_max))
-            .powf(0.75)
-            .floor()
-            * 4.0;
+        let scale = (self.cap_base() * 4.0).floor();
         ((100.0 + scale) * (1.0 + self.attr_limit_strength)).max(1.0)
     }
 
     #[must_use]
     pub fn feeling_max(&self) -> f64 {
-        let scale = f64::from(self.level.max(1) * (1 + self.level_max))
-            .powf(0.75)
-            .floor()
-            * 2.0;
+        let scale = (self.cap_base() * 2.0).floor();
         ((100.0 + scale) * (1.0 + self.attr_limit_feeling)).max(1.0)
     }
 
@@ -145,9 +143,7 @@ impl PetState {
         let cap = self.strength_max().max(self.strength_food);
         let next = (self.strength_food + delta).min(cap);
         if next <= 0.0 {
-            if self.strength_food > 0.0 {
-                self.add_health(next);
-            }
+            self.add_health(next);
             self.strength_food = 0.0;
         } else {
             self.strength_food = next;
@@ -158,9 +154,7 @@ impl PetState {
         let cap = self.strength_max().max(self.strength_drink);
         let next = (self.strength_drink + delta).min(cap);
         if next <= 0.0 {
-            if self.strength_drink > 0.0 {
-                self.add_health(next);
-            }
+            self.add_health(next);
             self.strength_drink = 0.0;
         } else {
             self.strength_drink = next;
@@ -171,14 +165,26 @@ impl PetState {
         let cap = self.feeling_max().max(self.feeling);
         let next = (self.feeling + delta).min(cap);
         if next <= 0.0 {
-            if self.feeling > 0.0 {
-                self.add_health(next * 0.5);
-                self.add_likability(next * 0.5);
-            }
+            self.add_health(next * 0.5);
+            self.add_likability(next * 0.5);
             self.feeling = 0.0;
         } else {
             self.feeling = next;
         }
+    }
+
+    /// Pay the metabolic costs of an activity (`Main.ChangeActivityNeeds`). What the reserves
+    /// cannot cover is taken from health, scaled by `health_cost`, and half of missing mood
+    /// also from likability.
+    pub fn spend_needs(&mut self, food: f64, drink: f64, feeling: f64, health_cost: f64) {
+        let food_debt = (self.strength_food - food).min(0.0);
+        let drink_debt = (self.strength_drink - drink).min(0.0);
+        let feeling_debt = (self.feeling - feeling).min(0.0);
+        self.add_food(-food - food_debt);
+        self.add_drink(-drink - drink_debt);
+        self.add_feeling(-feeling - feeling_debt);
+        self.add_health((food_debt + drink_debt + feeling_debt * 0.5) * health_cost);
+        self.add_likability(feeling_debt * 0.5);
     }
 
     /// Release 1/10th of buffered nutrients (`GameSave_VPet.StoreTake`).
@@ -222,11 +228,12 @@ impl PetState {
         } else {
             0
         };
-        let feel_bonus = if felps >= 0.80 { 12 } else { 0 };
-        let realhel = f64::from(60 - feel_bonus - like_bonus);
+        // Upstream also subtracts 12 when `feeling / feeling_max >= 80`, but that ratio never
+        // exceeds 1, so a good mood does not lower the health threshold in the original game.
+        let realhel = f64::from(60 - like_bonus);
 
         if self.health <= realhel {
-            if self.health <= realhel * 0.5 {
+            if self.health <= (realhel * 0.5).floor() {
                 return ModeType::Ill;
             }
             return ModeType::PoorCondition;

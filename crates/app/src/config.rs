@@ -45,6 +45,8 @@ impl Default for AppSection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySection {
+    /// `auto`, `wayland` (layer-shell), or `x11`. Read at startup only.
+    pub backend: String,
     pub output: String,
     pub layer: String,
     pub scale: f32,
@@ -56,6 +58,7 @@ pub struct DisplaySection {
 impl Default for DisplaySection {
     fn default() -> Self {
         Self {
+            backend: "auto".to_owned(),
             output: "auto".to_owned(),
             layer: "top".to_owned(),
             scale: 1.0,

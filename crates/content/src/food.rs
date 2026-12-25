@@ -4,9 +4,13 @@ use std::{collections::BTreeMap, path::Path, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use vpet_core::{BuffGrant, FoodEffect};
+
 use crate::{
+    buff::BuffDatabase,
     lang::{LangTable, clean_localized_text, contains_cjk},
     lps::LpsDocument,
+    season::Holiday,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,9 +27,71 @@ pub struct FoodItem {
     pub price: f64,
     pub graph: String,
     pub desc: String,
-    pub buff: Option<String>,
+    /// Raw comma-separated buff ids; resolved into `buffs` once the whole mod is loaded.
+    pub buff_ids: String,
+    pub buffs: Vec<BuffGrant>,
     pub buff_time_mins: u32,
     pub image_path: Option<PathBuf>,
+    /// Set for food that is only sold around this holiday.
+    pub holiday: Option<Holiday>,
+}
+
+impl FoodItem {
+    #[must_use]
+    pub fn is_sold(&self, now_unix: i64) -> bool {
+        self.holiday.is_none_or(|h| h.in_season(now_unix))
+    }
+
+    /// Compact effect summary such as `Food +40 · Drink -5 · Mood +10`.
+    #[must_use]
+    pub fn effects_label(&self) -> String {
+        let parts: Vec<_> = [
+            ("Food", self.strength_food),
+            ("Drink", self.strength_drink),
+            ("Stamina", self.strength),
+            ("Mood", self.feeling),
+            ("Health", self.health),
+            ("EXP", self.exp),
+            ("Love", self.likability),
+        ]
+        .into_iter()
+        .filter(|(_, value)| *value != 0.0)
+        .map(|(name, value)| format!("{name} {value:+}"))
+        .collect();
+        if parts.is_empty() {
+            "No effect".to_owned()
+        } else {
+            parts.join(" · ")
+        }
+    }
+
+    /// Granted buffs with their duration, or an empty string.
+    #[must_use]
+    pub fn buffs_label(&self) -> String {
+        let names: Vec<_> = self.buffs.iter().map(|b| b.name.as_str()).collect();
+        if names.is_empty() || self.buff_time_mins == 0 {
+            String::new()
+        } else {
+            format!("{} ({} min)", names.join(", "), self.buff_time_mins)
+        }
+    }
+
+    #[must_use]
+    pub fn to_effect(&self) -> FoodEffect {
+        FoodEffect {
+            name: self.name.clone(),
+            price: self.price,
+            exp: self.exp,
+            strength: self.strength,
+            strength_food: self.strength_food,
+            strength_drink: self.strength_drink,
+            feeling: self.feeling,
+            health: self.health,
+            likability: self.likability,
+            buffs: self.buffs.clone(),
+            buff_time_mins: self.buff_time_mins,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -66,9 +132,11 @@ impl FoodDatabase {
                 price: line.get_f64("price").unwrap_or(0.0),
                 graph: line.get("graph").unwrap_or("eat").to_ascii_lowercase(),
                 desc: line.get("desc").unwrap_or_default().to_owned(),
-                buff: line.get("Buff").map(str::to_owned),
+                buff_ids: line.get("Buff").unwrap_or_default().to_owned(),
+                buffs: Vec::new(),
                 buff_time_mins: line.get_u32("BuffTime").unwrap_or(0),
                 image_path,
+                holiday: line.get("lholiday").and_then(Holiday::parse),
             };
             self.items.insert(name.to_lowercase(), item);
         }
@@ -97,6 +165,25 @@ impl FoodDatabase {
             };
             self.items.insert(item.name.to_lowercase(), item);
         }
+    }
+
+    pub(crate) fn resolve_buffs(&mut self, buffs: &BuffDatabase) {
+        for item in self.items.values_mut() {
+            item.buffs = buffs.resolve(&item.buff_ids);
+        }
+    }
+
+    /// Foods the store sells at `now_unix`, cheapest first. Seasonal food is hidden outside
+    /// its season.
+    #[must_use]
+    pub fn on_sale(&self, now_unix: i64) -> Vec<&FoodItem> {
+        let mut foods: Vec<_> = self
+            .items
+            .values()
+            .filter(|f| f.is_sold(now_unix))
+            .collect();
+        foods.sort_by(|a, b| a.price.total_cmp(&b.price));
+        foods
     }
 
     #[must_use]

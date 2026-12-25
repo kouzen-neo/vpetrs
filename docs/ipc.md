@@ -11,7 +11,7 @@
 ## CLI Subcommands
 
 ```bash
-vpet-rs                                 # Start layer-shell daemon
+vpet-rs                                 # Start the pet daemon (add `--backend wayland|x11` to force a backend)
 vpet-rs init-config [--force]           # Write default ~/.config/vpet-rs/config.toml
 vpet-rs setup-assets [--from PATH]      # Link or download the 0000_core content pack
 vpet-rs import-save PATH [--profile P]  # Import a legacy VPet Save.lps
@@ -20,7 +20,7 @@ vpet-rs import-save PATH [--profile P]  # Import a legacy VPet Save.lps
 ## CLI Control Commands
 
 ```bash
-vpet-rs ctl status                     # Print pet stats, mode, output, layer, and position
+vpet-rs ctl status                     # Print pet stats, mode, backend, output, layer, and position
 vpet-rs ctl toggle-clickthrough        # Toggle empty wl_region click-through
 vpet-rs ctl toggle-selfcare            # Toggle self-care auto-feeding
 vpet-rs ctl toggle-autowork            # Toggle automatic work selection

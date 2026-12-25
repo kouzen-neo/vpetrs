@@ -5,6 +5,7 @@ members = [
   "crates/content",
   "crates/render",
   "crates/wayland",
+  "crates/x11",
   "crates/app",
   "crates/mods",
   "crates/steam",
@@ -14,6 +15,7 @@ default-members = [
   "crates/content",
   "crates/render",
   "crates/wayland",
+  "crates/x11",
   "crates/app",
   "crates/mods",
 ]
@@ -31,6 +33,7 @@ vpet-core = { path = "crates/core" }
 vpet-content = { path = "crates/content" }
 vpet-render = { path = "crates/render" }
 vpet-wayland = { path = "crates/wayland" }
+vpet-x11 = { path = "crates/x11" }
 vpet-mods = { path = "crates/mods" }
 
 anyhow = "1.0"
@@ -55,6 +58,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "system"] }
 calloop = { version = "0.14", features = ["signals"] }
 calloop-wayland-source = "0.4"
+x11rb = { version = "0.13", features = ["randr", "shape"] }
 
 [profile.dev]
 debug = 0
