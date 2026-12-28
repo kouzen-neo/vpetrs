@@ -2,11 +2,13 @@
 
 use std::num::NonZeroU32;
 
+use crate::fractional::NoopDispatchData;
 use calloop::LoopHandle;
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
+    dispatch2::Dispatch2,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -28,6 +30,11 @@ use smithay_client_toolkit::{
 use thiserror::Error;
 use tracing::{debug, info, warn};
 use vpet_render::{Pixmap, compose_scene};
+use wayland_protocols::ext::idle_notify::v1::client::{
+    ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+    ext_idle_notifier_v1::ExtIdleNotifierV1,
+};
+
 use wayland_client::{
     Connection, QueueHandle,
     globals::{BindError, GlobalError, registry_queue_init},
@@ -150,6 +157,28 @@ pub enum WaylandError {
     InsertSource(String),
 }
 
+/// Input pause after which the user counts as away.
+pub const IDLE_AFTER_MS: u32 = 5 * 60 * 1000;
+
+struct IdleData;
+
+impl Dispatch2<ExtIdleNotificationV1, WaylandShell> for IdleData {
+    fn event(
+        &self,
+        state: &mut WaylandShell,
+        _proxy: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _conn: &Connection,
+        _qh: &QueueHandle<WaylandShell>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => state.user_idle = true,
+            ext_idle_notification_v1::Event::Resumed => state.user_idle = false,
+            _ => {}
+        }
+    }
+}
+
 pub struct WaylandShell {
     conn: Connection,
     qh: QueueHandle<Self>,
@@ -159,6 +188,10 @@ pub struct WaylandShell {
     shm: Shm,
     output_state: OutputState,
     seat_state: SeatState,
+    idle_notifier: Option<ExtIdleNotifierV1>,
+    idle_notification: Option<ExtIdleNotificationV1>,
+    /// Whether the compositor reports the user as away.
+    user_idle: bool,
     fractional_globals: FractionalScaleGlobals,
 
     outputs: OutputTracker,
@@ -214,6 +247,9 @@ impl WaylandShell {
         let output_state = OutputState::new(&globals, &qh);
         let seat_state = SeatState::new(&globals, &qh);
         let fractional_globals = FractionalScaleGlobals::bind(&globals, &qh);
+        let idle_notifier = globals
+            .bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=1, NoopDispatchData)
+            .ok();
         let registry_state = RegistryState::new(&globals);
 
         let pet_pos = config.initial_position;
@@ -226,6 +262,9 @@ impl WaylandShell {
             shm,
             output_state,
             seat_state,
+            idle_notifier,
+            idle_notification: None,
+            user_idle: false,
             fractional_globals,
             outputs: OutputTracker::default(),
             active_output: None,
@@ -270,6 +309,12 @@ impl WaylandShell {
             .map_err(|e| WaylandError::InsertSource(e.to_string()))?;
 
         Ok(shell)
+    }
+
+    /// `None` when the compositor cannot tell whether the user is away.
+    #[must_use]
+    pub fn user_idle(&self) -> Option<bool> {
+        self.idle_notification.as_ref().map(|_| self.user_idle)
     }
 
     fn recreate_layer_surface(&mut self, qh: &QueueHandle<Self>) -> Result<(), WaylandError> {
@@ -868,6 +913,12 @@ impl SeatHandler for WaylandShell {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if self.idle_notification.is_none()
+            && let Some(notifier) = &self.idle_notifier
+        {
+            self.idle_notification =
+                Some(notifier.get_idle_notification(IDLE_AFTER_MS, &seat, qh, IdleData));
+        }
         // Never bind wl_keyboard: keyboard_interactivity = None ensures zero focus stealing.
         if capability == Capability::Pointer && self.themed_pointer.is_none() {
             let cursor_surface = self.compositor.create_surface(qh);

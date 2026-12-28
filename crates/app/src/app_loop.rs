@@ -13,18 +13,19 @@ use calloop::{
 };
 use tracing::{info, warn};
 use vpet_content::{
-    AnimatType, AnimationIndex, ContentDatabase, FoodItem, GraphType, Holiday, PetConfig,
+    AnimatType, AnimationIndex, AnimationSource, ContentDatabase, FoodItem, GraphType, Holiday,
+    PetConfig,
 };
 use vpet_core::{FoodEffect, ModeType, WorkKind, WorkSession, World};
 use vpet_mods::ModLoader;
 use vpet_render::{
-    AsyncClipLoader, BubbleRenderer, BubbleStyle, ContextMenuRenderer, FrameCache, MenuEntry,
-    MenuHit, MenuStyle, PAD_Y, Pixmap, RenderedMenu, card_height, decode_animation_source,
-    procedural_mascot_pixmap,
+    AsyncClipLoader, BubbleRenderer, BubbleStyle, ContextMenuRenderer, FrameCache, ICON_PX,
+    MenuEntry, MenuHit, MenuStyle, PAD_Y, Pixmap, RenderedMenu, card_height,
+    decode_animation_source, load_icon, procedural_mascot_pixmap,
 };
 use vpet_wayland::{BTN_LEFT, BTN_RIGHT, LayerMode, SurfaceConfig, SurfaceEvent};
 
-use std::sync::Arc;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use crate::{
     anim::{AdvanceViewport, InteractionController, classify_hit_zone, clip_cache_key},
@@ -38,6 +39,8 @@ use crate::{
 
 // Context menu ids. Submenus share the id of the entry that opens them; list items use
 // `*_BASE + index`.
+mod life;
+
 const MENU_HIDE: u32 = 2;
 const MENU_CLICK_THROUGH: u32 = 3;
 const MENU_OVERLAY: u32 = 4;
@@ -55,7 +58,10 @@ const MENU_CHAT: u32 = 15;
 const MENU_RELOAD: u32 = 16;
 const MENU_QUIT: u32 = 17;
 const MENU_SETTINGS: u32 = 18;
-const MENU_STORE_CATEGORY: u32 = 19;
+/// Category filter buttons of the store, one per entry of `STORE_CATEGORIES`.
+const MENU_STORE_CHIP: u32 = 30;
+const MENU_STORE_SEARCH: u32 = 38;
+const MENU_STORE_CLEAR: u32 = 39;
 const MENU_STORE_UP: u32 = 998;
 const MENU_STORE_DOWN: u32 = 999;
 const MENU_STORE_BASE: u32 = 1000;
@@ -63,12 +69,17 @@ const MENU_WORK_BASE: u32 = 2000;
 const MENU_BACKPACK_UP: u32 = 2998;
 const MENU_BACKPACK_DOWN: u32 = 2999;
 const MENU_BACKPACK_BASE: u32 = 3000;
+/// Feed queries of the Quick Snack and Quick Drink buttons.
+const QUICK_SNACK: &str = "quick-snack";
+const QUICK_DRINK: &str = "quick-drink";
+/// The most a quick button spends.
+const QUICK_PRICE_CAP: f64 = 30.0;
 const MENU_PAGE_SIZE: usize = 12;
 const SUBMENU_WIDTH: u32 = 300;
 
 /// Store filters: label and content-pack category (empty = everything).
 const STORE_CATEGORIES: [(&str, &str); 7] = [
-    ("Everything", ""),
+    ("All", ""),
     ("Meals", "Meal"),
     ("Snacks", "Snack"),
     ("Drinks", "Drink"),
@@ -137,6 +148,11 @@ struct RuntimeState {
     last_frame_idx: usize,
     last_bubble: Option<String>,
     last_autosave: Instant,
+    life: life::LifeState,
+    /// Name filter of the store, typed into the desktop input box.
+    food_query: String,
+    /// Food pictures shrunk for the menu, `None` for unreadable ones.
+    food_icons: HashMap<PathBuf, Option<Arc<Pixmap>>>,
     started_at: Instant,
     exit_after: Option<Duration>,
     shutdown_deadline: Option<Instant>,
@@ -226,8 +242,45 @@ impl RuntimeState {
         info!("reloaded configuration live");
     }
 
+    /// Buy one of `name` into the backpack, saying how it went.
+    fn buy_item(&mut self, name: &str) {
+        let now = unix_now();
+        let Some(effect) = self
+            .content
+            .foods
+            .get(name)
+            .filter(|f| f.is_sold(now))
+            .map(FoodItem::to_effect)
+        else {
+            return;
+        };
+        match self.world.buy(&effect, 1) {
+            Ok(owned) => self.anim.show_bubble(
+                format!("{} is in the backpack (x{owned})", effect.name),
+                2_500,
+            ),
+            Err(err) => self.anim.show_bubble(format!("Oops! ({err})"), 3_000),
+        }
+        self.sync_tray();
+    }
+
     fn feed_by_name(&mut self, query: &str) -> std::result::Result<String, String> {
+        if self.world.trip.is_some() {
+            return Err("the pet is away on a trip".to_owned());
+        }
         let now_unix = unix_now();
+        let surprise = match query {
+            QUICK_SNACK => Some(self.random_treat("Snack", now_unix)),
+            QUICK_DRINK => Some(self.random_treat("Drink", now_unix)),
+            _ => None,
+        };
+        let query = match &surprise {
+            Some(Some(name)) => name.as_str(),
+            // Nothing affordable on sale: fall back to the free basics.
+            Some(None) if query == QUICK_SNACK => "snack",
+            Some(None) => "water",
+            None => query,
+        };
         let (effect, icon_path, graph) = if query.eq_ignore_ascii_case("water") {
             let water_icon = self
                 .content
@@ -271,6 +324,7 @@ impl RuntimeState {
                         likability: 0.5,
                         buffs: Vec::new(),
                         buff_time_mins: 0,
+                        category: String::new(),
                     },
                     water_icon,
                     "drink".to_owned(),
@@ -304,6 +358,7 @@ impl RuntimeState {
                         likability: 0.5,
                         buffs: Vec::new(),
                         buff_time_mins: 0,
+                        category: String::new(),
                     },
                     water_icon,
                     "drink".to_owned(),
@@ -425,6 +480,33 @@ impl RuntimeState {
         }
         self.sync_tray();
         Ok(label)
+    }
+
+    /// A random cheap (or already owned) food of `category` for the quick buttons.
+    fn random_treat(&mut self, category: &str, now_unix: i64) -> Option<String> {
+        let money = self.world.pet.money.min(QUICK_PRICE_CAP);
+        let pool: Vec<&FoodItem> = self
+            .content
+            .foods
+            .on_sale(now_unix)
+            .into_iter()
+            .filter(|f| f.category.eq_ignore_ascii_case(category))
+            .filter(|f| f.price <= money || self.world.inventory.count(&f.name) > 0)
+            .collect();
+        if pool.is_empty() {
+            return None;
+        }
+        let at = self.world.rng.next_index(pool.len());
+        Some(pool[at].name.clone())
+    }
+
+    /// Self-care feeding, counted like the original's automatic purchases.
+    fn auto_feed(&mut self, query: &str) {
+        let before = self.world.pet.money;
+        if self.feed_by_name(query).is_ok() {
+            let spent = before - self.world.pet.money;
+            self.world.statistics.count("stat_autobuy", spent.max(0.0));
+        }
     }
 
     fn start_work_by_name(&mut self, query: Option<&str>) -> std::result::Result<String, String> {
@@ -581,14 +663,12 @@ impl RuntimeState {
                     ));
                 }
                 let total_cost = food.price * f64::from(count);
-                if self.world.pet.money < total_cost {
+                let Ok(in_bag) = self.world.buy(&food.to_effect(), count) else {
                     return IpcResponse::fail(format!(
                         "insufficient funds: need ${total_cost:.2}, have ${:.2}",
                         self.world.pet.money
                     ));
-                }
-                self.world.pet.money -= total_cost;
-                let in_bag = self.world.inventory.add(&food.name, count);
+                };
                 self.anim
                     .show_bubble(format!("Bought {count}x {}!", food.name), 3_000);
                 self.sync_tray();
@@ -681,8 +761,18 @@ impl RuntimeState {
                     IpcResponse::fail("failed to dispatch prompt to AI worker")
                 }
             }
+            IpcRequest::FindFood { text } => {
+                text.trim().clone_into(&mut self.food_query);
+                self.open_store();
+                let found = self.store_items().len();
+                IpcResponse::success(serde_json::json!({ "found": found }))
+            }
             IpcRequest::PromptInput => {
-                spawn_desktop_input_prompt(&self.paths.socket_path, self.shell.backend());
+                spawn_desktop_input_prompt(
+                    &self.paths.socket_path,
+                    self.shell.backend(),
+                    Prompt::Chat,
+                );
                 IpcResponse::success(serde_json::json!({ "prompt_spawned": true }))
             }
             IpcRequest::ListWorks => {
@@ -881,6 +971,9 @@ impl RuntimeState {
                 self.sync_tray();
             }
             TrayCommand::ToggleSleep => {
+                if self.busy_travelling() {
+                    return;
+                }
                 self.anim.toggle_sleep(&self.anim_index, &mut self.world);
                 self.refresh_visuals();
                 self.shell.present();
@@ -893,12 +986,17 @@ impl RuntimeState {
                 let _ = self.handle_ipc(IpcRequest::ToggleAutoWork);
             }
             TrayCommand::FeedSnack => {
-                let _ = self.feed_by_name("snack");
+                let _ = self.feed_by_name(QUICK_SNACK);
                 self.refresh_visuals();
                 self.shell.present();
             }
             TrayCommand::GiveWater => {
-                let _ = self.feed_by_name("water");
+                let _ = self.feed_by_name(QUICK_DRINK);
+                self.refresh_visuals();
+                self.shell.present();
+            }
+            TrayCommand::BuyItem(name) => {
+                self.buy_item(&name);
                 self.refresh_visuals();
                 self.shell.present();
             }
@@ -911,6 +1009,10 @@ impl RuntimeState {
                 self.shell.present();
             }
             TrayCommand::Dance => {
+                if self.busy_travelling() {
+                    return;
+                }
+                self.world.statistics.count("stat_music", 1.0);
                 self.anim.on_dance(3, &self.anim_index, &mut self.world);
                 self.anim.show_bubble("Dancing to the beat! ~", 4_000);
                 self.refresh_visuals();
@@ -927,7 +1029,11 @@ impl RuntimeState {
                 self.shell.present();
             }
             TrayCommand::PromptAiChat => {
-                spawn_desktop_input_prompt(&self.paths.socket_path, self.shell.backend());
+                spawn_desktop_input_prompt(
+                    &self.paths.socket_path,
+                    self.shell.backend(),
+                    Prompt::Chat,
+                );
             }
             TrayCommand::ReloadConfig => {
                 let next = AppConfig::load_or_default(&self.paths.config_file);
@@ -968,6 +1074,9 @@ impl RuntimeState {
         hovered_item_id: Option<u32>,
     ) {
         let (screen_w, screen_h) = self.shell.output_logical_size();
+        if active_submenu.is_some_and(|id| id == MENU_STORE || id == MENU_BACKPACK) {
+            self.load_food_icons();
+        }
         let prim_entries = self.build_main_entries();
         let prim_w = self.menu_style.width as i32;
 
@@ -1069,7 +1178,11 @@ impl RuntimeState {
         let category = self.desktop_menu.as_ref().map_or(0, |m| m.food_category);
         let (_, wanted) = STORE_CATEGORIES[category % STORE_CATEGORIES.len()];
         let mut foods = self.content.foods.on_sale(unix_now());
-        foods.retain(|f| wanted.is_empty() || f.category.eq_ignore_ascii_case(wanted));
+        let query = self.food_query.to_lowercase();
+        foods.retain(|f| {
+            (wanted.is_empty() || f.category.eq_ignore_ascii_case(wanted))
+                && f.name.to_lowercase().contains(&query)
+        });
         foods
     }
 
@@ -1082,10 +1195,22 @@ impl RuntimeState {
             return current_sub;
         };
         match id {
-            MENU_STORE | MENU_BACKPACK | MENU_WORK | MENU_SETTINGS => Some(id),
-            MENU_CLICK_THROUGH | MENU_OVERLAY | MENU_SELF_CARE | MENU_AUTO_WORK | MENU_RELOAD
-            | MENU_STORE_CATEGORY => current_sub,
-            MENU_STORE_UP.. => current_sub,
+            MENU_STORE
+            | MENU_BACKPACK
+            | MENU_WORK
+            | MENU_SETTINGS
+            | life::MENU_TRAVEL
+            | life::MENU_SCHEDULE
+            | life::MENU_AGENCY
+            | life::MENU_GALLERY => Some(id),
+            MENU_CLICK_THROUGH
+            | MENU_OVERLAY
+            | MENU_SELF_CARE
+            | MENU_AUTO_WORK
+            | MENU_RELOAD
+            | MENU_STORE_CHIP..=MENU_STORE_CLEAR => current_sub,
+            // Rows inside the daily-life submenus.
+            106.. => current_sub,
             _ => None,
         }
     }
@@ -1116,6 +1241,17 @@ impl RuntimeState {
             self.shell.set_overlay_popup(None);
             self.shell.set_capture_input(false);
             self.shell.present();
+        }
+    }
+
+    /// Open the context menu next to the pet with the store already showing.
+    fn open_store(&mut self) {
+        self.close_context_menu();
+        let anchor = self.shell.position();
+        self.open_context_menu(anchor);
+        if let Some(menu) = &self.desktop_menu {
+            let (anchor, pos) = (menu.anchor, menu.primary_pos);
+            self.update_menu_display(anchor, pos, Some(MENU_STORE), None);
         }
     }
 
@@ -1202,11 +1338,48 @@ impl RuntimeState {
             MenuEntry::item(MENU_DANCE, "Dance"),
             MenuEntry::item(MENU_SLEEP, if pet.sleeping { "Wake Up" } else { "Sleep" }),
             MenuEntry::separator(),
+        ]);
+        self.life_main_entries(&mut entries);
+        entries.extend([
+            MenuEntry::separator(),
             MenuEntry::submenu(MENU_SETTINGS, "Settings"),
             MenuEntry::item(MENU_HIDE, "Hide Pet"),
             MenuEntry::item(MENU_QUIT, "Quit"),
         ]);
         entries
+    }
+
+    /// Read the pictures of every food once, the first time the store or backpack opens.
+    fn load_food_icons(&mut self) {
+        if !self.food_icons.is_empty() {
+            return;
+        }
+        let now = unix_now();
+        let owned = self.world.inventory.to_items();
+        let foods = self.content.foods.on_sale(now).into_iter().chain(
+            owned
+                .iter()
+                .filter_map(|item| self.content.foods.get(&item.id)),
+        );
+        for path in foods.filter_map(|food| food.image_path.as_ref()) {
+            self.food_icons
+                .entry(path.clone())
+                .or_insert_with(|| load_icon(path, ICON_PX).map(Arc::new));
+        }
+    }
+
+    /// Picture of `food`; a blank one keeps rows equally tall when there is none.
+    fn food_icon(&self, food: Option<&FoodItem>) -> Arc<Pixmap> {
+        food.and_then(|f| f.image_path.as_ref())
+            .and_then(|path| self.food_icons.get(path).cloned().flatten())
+            .unwrap_or_else(|| Arc::new(Pixmap::new(1, 1).expect("one pixel")))
+    }
+
+    fn price_tag(&self, food: &FoodItem) -> String {
+        match self.world.inventory.count(&food.name) {
+            0 => format!("${:.2}", food.price),
+            owned => format!("x{owned}  ${:.2}", food.price),
+        }
     }
 
     fn build_submenu_entries(&self, sub_id: u32, hovered_id: Option<u32>) -> Vec<MenuEntry> {
@@ -1218,25 +1391,51 @@ impl RuntimeState {
                 let category = menu.map_or(0, |m| m.food_category) % STORE_CATEGORIES.len();
                 let page = page_range(menu.map_or(0, |m| m.food_offset), foods.len());
                 entries.push(
-                    MenuEntry::header(format!("Store  ·  ${:.2}", self.world.pet.money))
+                    MenuEntry::header(format!("Buy  ·  ${:.2}", self.world.pet.money))
                         .subtext(page_label(&page, foods.len())),
                 );
-                entries.push(
-                    MenuEntry::item(MENU_STORE_CATEGORY, "Show").subtext(format!(
-                        "{} (click to change)",
-                        STORE_CATEGORIES[category].0
-                    )),
-                );
+                for (row, names) in STORE_CATEGORIES.chunks(4).enumerate() {
+                    let chips = names.iter().enumerate().map(|(i, (label, _))| {
+                        let at = row * 4 + i;
+                        (
+                            MENU_STORE_CHIP + at as u32,
+                            (*label).to_owned(),
+                            at == category,
+                        )
+                    });
+                    entries.push(MenuEntry::chips(chips.collect()));
+                }
+                if self.food_query.is_empty() {
+                    entries.push(MenuEntry::item(MENU_STORE_SEARCH, "Search..."));
+                } else {
+                    entries.push(
+                        MenuEntry::item(MENU_STORE_CLEAR, "Clear search")
+                            .subtext(format!("\"{}\"", self.food_query)),
+                    );
+                }
+                if foods.is_empty() {
+                    entries.push(MenuEntry::info("Nothing found."));
+                }
                 push_scroll_up(&mut entries, MENU_STORE_UP, &page);
                 for idx in page.clone() {
                     let food = foods[idx];
                     entries.push(
                         MenuEntry::item(MENU_STORE_BASE + idx as u32, food.name.clone())
-                            .subtext(format!("${:.2}", food.price))
+                            .subtext(self.price_tag(food))
+                            .icon(self.food_icon(Some(food)))
                             .disabled(self.world.pet.money < food.price),
                     );
                 }
                 push_scroll_down(&mut entries, MENU_STORE_DOWN, &page, foods.len());
+                // Filtering must not make the card jump around under the pointer, so the list
+                // keeps the height of a full page with both scroll rows.
+                let shown = page.len()
+                    + usize::from(page.start > 0)
+                    + usize::from(page.end < foods.len())
+                    + usize::from(foods.is_empty());
+                for _ in shown..MENU_PAGE_SIZE + 2 {
+                    entries.push(MenuEntry::info("").icon(self.food_icon(None)));
+                }
                 let hovered = hovered_id
                     .and_then(|id| id.checked_sub(MENU_STORE_BASE))
                     .and_then(|idx| foods.get(idx as usize).copied());
@@ -1246,17 +1445,21 @@ impl RuntimeState {
                 let items = self.world.inventory.to_items();
                 let offset = self.desktop_menu.as_ref().map_or(0, |m| m.backpack_offset);
                 let page = page_range(offset, items.len());
-                entries.push(MenuEntry::header("Backpack").subtext(page_label(&page, items.len())));
+                entries.push(
+                    MenuEntry::header("Backpack · click to use")
+                        .subtext(page_label(&page, items.len())),
+                );
                 if items.is_empty() {
                     entries.push(MenuEntry::info("Nothing here yet."));
-                    entries.push(MenuEntry::info("Stock up: vpet-rs ctl buy <item>"));
+                    entries.push(MenuEntry::info("Buy food in the Store."));
                     return entries;
                 }
                 push_scroll_up(&mut entries, MENU_BACKPACK_UP, &page);
                 for idx in page.clone() {
                     entries.push(
                         MenuEntry::item(MENU_BACKPACK_BASE + idx as u32, items[idx].id.clone())
-                            .subtext(format!("x{}", items[idx].count)),
+                            .subtext(format!("x{}", items[idx].count))
+                            .icon(self.food_icon(self.content.foods.get(&items[idx].id))),
                     );
                 }
                 push_scroll_down(&mut entries, MENU_BACKPACK_DOWN, &page, items.len());
@@ -1305,16 +1508,22 @@ impl RuntimeState {
                     MenuEntry::toggle(MENU_OVERLAY, "Stay Above Fullscreen", overlay),
                     MenuEntry::toggle(MENU_SELF_CARE, "Self-Care (auto-feed)", sim.self_care),
                     MenuEntry::toggle(MENU_AUTO_WORK, "Auto-Work", sim.auto_work),
+                ]);
+                self.life_settings_entries(&mut entries);
+                entries.extend([
                     MenuEntry::separator(),
                     MenuEntry::item(MENU_RELOAD, "Reload config.toml"),
                 ]);
             }
-            _ => {}
+            _ => self.life_submenu_entries(sub_id, hovered_id, &mut entries),
         }
         entries
     }
 
     fn handle_menu_action(&mut self, action_id: u32) {
+        if self.life_menu_action(action_id) {
+            return;
+        }
         match action_id {
             MENU_HIDE => {
                 let vis = !self.shell.visible();
@@ -1378,16 +1587,13 @@ impl RuntimeState {
                 self.scroll_menu(6);
             }
             MENU_STORE_BASE..MENU_WORK_BASE => {
+                // Buying keeps the store open; the backpack is where food is eaten.
                 let idx = (action_id - MENU_STORE_BASE) as usize;
                 if let Some(name) = self.store_items().get(idx).map(|f| f.name.clone()) {
-                    if let Err(err) = self.feed_by_name(&name) {
-                        warn!(%err, "failed to feed item from context menu");
-                        self.anim.show_bubble(format!("Oops! ({err})"), 3_000);
-                    }
+                    self.buy_item(&name);
                     self.refresh_visuals();
-                    self.shell.present();
+                    self.redraw_menu(action_id);
                 }
-                self.close_context_menu();
             }
             MENU_WORK_BASE..MENU_BACKPACK_UP => {
                 let idx = (action_id - MENU_WORK_BASE) as usize;
@@ -1421,9 +1627,24 @@ impl RuntimeState {
                 }
                 self.close_context_menu();
             }
-            MENU_STORE_CATEGORY => {
+            MENU_STORE_CHIP..MENU_STORE_SEARCH => {
                 if let Some(menu) = &mut self.desktop_menu {
-                    menu.food_category = (menu.food_category + 1) % STORE_CATEGORIES.len();
+                    menu.food_category = (action_id - MENU_STORE_CHIP) as usize;
+                    menu.food_offset = 0;
+                }
+                self.redraw_menu(action_id);
+            }
+            MENU_STORE_SEARCH => {
+                self.close_context_menu();
+                spawn_desktop_input_prompt(
+                    &self.paths.socket_path,
+                    self.shell.backend(),
+                    Prompt::FoodSearch,
+                );
+            }
+            MENU_STORE_CLEAR => {
+                self.food_query.clear();
+                if let Some(menu) = &mut self.desktop_menu {
                     menu.food_offset = 0;
                 }
                 self.redraw_menu(action_id);
@@ -1461,8 +1682,16 @@ impl RuntimeState {
             {
                 let safe_idx = frame_idx % clip.frames.len();
                 if self.last_clip_key != key || self.last_frame_idx != safe_idx {
-                    self.shell
-                        .set_sprite((*clip.frames[safe_idx].pixmap).clone());
+                    let mut sprite = (*clip.frames[safe_idx].pixmap).clone();
+                    // Only a grey shadow is left behind while the pet travels. It stays
+                    // opaque so that it also shows without a compositor.
+                    if self.world.trip.is_some() {
+                        for px in sprite.data_mut().as_chunks_mut::<4>().0 {
+                            let grey = (u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 6;
+                            px[..3].fill(grey as u8);
+                        }
+                    }
+                    self.shell.set_sprite(sprite);
                     self.last_clip_key = key;
                     self.last_frame_idx = safe_idx;
                 }
@@ -1550,6 +1779,7 @@ pub fn run_daemon(paths: AppPaths, mut config: AppConfig, overrides: RunOverride
             w
         });
     world.pet.money = world.pet.money.max(10.0);
+    world.statistics.count("stat_open_times", 1.0);
     if config.pet.locale.starts_with("en") && vpet_content::contains_cjk(&world.pet.name) {
         world.pet.name = "Loris".to_owned();
     }
@@ -1684,6 +1914,7 @@ pub fn run_daemon(paths: AppPaths, mut config: AppConfig, overrides: RunOverride
                 ai_enabled: config.ai.enabled,
             },
             tray_tx,
+            idle_frame(&anim_index),
         )
     });
     loop_handle
@@ -1742,6 +1973,7 @@ pub fn run_daemon(paths: AppPaths, mut config: AppConfig, overrides: RunOverride
                 state.anim.show_bubble(report.message(), 6_000);
                 state.sync_tray();
             }
+            state.life_tick(dt_secs);
             if state.world.pet.level > level_before {
                 state.anim.on_level_up(&state.anim_index, &mut state.world);
                 state.sync_tray();
@@ -1749,24 +1981,28 @@ pub fn run_daemon(paths: AppPaths, mut config: AppConfig, overrides: RunOverride
 
             // Self-care: automatically nourish pet if hunger or thirst drops below 30%
             if state.config.simulation.self_care
+                && state.world.trip.is_none()
                 && !state.world.pet.sleeping
                 && !matches!(state.anim.state(), crate::anim::ActionState::Eating { .. })
             {
                 if state.world.pet.strength_food < 30.0
                     && state.world.pet.store_strength_food < 15.0
                 {
-                    let _ = state.feed_by_name("snack");
+                    state.auto_feed("snack");
                 }
                 if state.world.pet.strength_drink < 30.0
                     && state.world.pet.store_strength_drink < 15.0
                 {
-                    let _ = state.feed_by_name("water");
+                    state.auto_feed("water");
                 }
             }
 
             // Auto-work: automatically start best unlocked work when well-fed, idle, and healthy
             if state.config.simulation.auto_work
                 && state.world.active_work.is_none()
+                && state.world.trip.is_none()
+                && state.world.focus.is_none()
+                && !state.world.planner.running
                 && !state.world.pet.sleeping
                 && state.world.pet.strength_food >= 40.0
                 && state.world.pet.strength_drink >= 40.0
@@ -1863,12 +2099,14 @@ pub fn run_daemon(paths: AppPaths, mut config: AppConfig, overrides: RunOverride
                                     x - f64::from(px),
                                     y - f64::from(py),
                                 );
-                                state.anim.on_click_zone(
-                                    zone,
-                                    &state.content.texts,
-                                    &state.anim_index,
-                                    &mut state.world,
-                                );
+                                if !state.busy_travelling() {
+                                    state.anim.on_click_zone(
+                                        zone,
+                                        &state.content.texts,
+                                        &state.anim_index,
+                                        &mut state.world,
+                                    );
+                                }
                             }
                         } else if state.desktop_menu.is_some() {
                             state.close_context_menu();
@@ -1943,7 +2181,10 @@ pub fn run_daemon(paths: AppPaths, mut config: AppConfig, overrides: RunOverride
                 && matches!(state.anim.state(), crate::anim::ActionState::Idle)
                 && !state.world.pet.sleeping
                 && state.world.active_work.is_none()
+                && state.world.trip.is_none()
+                && state.world.focus.is_none()
             {
+                state.world.statistics.count("stat_music", 1.0);
                 state.anim.on_dance(4, &state.anim_index, &mut state.world);
                 state.anim.show_bubble("Dancing to the music! ~", 4_000);
             }
@@ -2052,6 +2293,9 @@ pub fn run_daemon(paths: AppPaths, mut config: AppConfig, overrides: RunOverride
         last_frame_idx: usize::MAX,
         last_bubble: None,
         last_autosave: Instant::now(),
+        life: life::LifeState::default(),
+        food_query: String::new(),
+        food_icons: HashMap::new(),
         started_at: Instant::now(),
         exit_after: overrides.exit_after,
         shutdown_deadline: None,
@@ -2173,6 +2417,21 @@ fn push_scroll_down(
 
 /// Footer describing the hovered food. It always has the same number of lines so that the menu
 /// does not change its size while the pointer moves.
+/// The first picture of the pet standing normally.
+fn idle_frame(index: &AnimationIndex) -> Option<&std::path::Path> {
+    index
+        .entries()
+        .iter()
+        .find_map(|entry| match &entry.source {
+            AnimationSource::PngSequence { frames, .. }
+                if entry.graph_type == GraphType::Default && entry.mode == ModeType::Nomal =>
+            {
+                frames.first().map(|frame| frame.path.as_path())
+            }
+            _ => None,
+        })
+}
+
 fn push_food_details(entries: &mut Vec<MenuEntry>, food: Option<&FoodItem>) {
     let mut lines = [String::new(), String::new(), String::new()];
     if let Some(food) = food {
@@ -2218,6 +2477,7 @@ fn default_snack_effect() -> FoodEffect {
         likability: 0.5,
         buffs: Vec::new(),
         buff_time_mins: 0,
+        category: String::new(),
     }
 }
 
@@ -2228,37 +2488,47 @@ fn unix_now() -> i64 {
 }
 
 /// Ask for a chat message with the first installed prompter and send it back over IPC.
-fn spawn_desktop_input_prompt(socket_path: &std::path::Path, backend: Backend) {
-    const ZENITY: (&str, &[&str]) = (
-        "zenity",
-        &[
-            "--entry",
-            "--title",
-            "VPetRS AI Chat",
-            "--text",
-            "Say something to Loris:",
-        ],
-    );
-    const KDIALOG: (&str, &[&str]) = ("kdialog", &["--inputbox", "Say something to Loris:"]);
-    const FUZZEL: (&str, &[&str]) = ("fuzzel", &["-d", "-p", "Chat with Loris: "]);
+/// What the text typed into the desktop input box is used for.
+#[derive(Debug, Clone, Copy)]
+enum Prompt {
+    Chat,
+    FoodSearch,
+}
+
+fn spawn_desktop_input_prompt(socket_path: &std::path::Path, backend: Backend, prompt: Prompt) {
+    let (title, text) = match prompt {
+        Prompt::Chat => ("VPetRS AI Chat", "Say something to Loris:"),
+        Prompt::FoodSearch => ("VPetRS Store", "Search food:"),
+    };
+    let zenity = ["--entry", "--title", title, "--text", text];
+    let kdialog = ["--title", title, "--inputbox", text];
+    let fuzzel_prompt = format!("{text} ");
+    let fuzzel = ["-d", "-p", fuzzel_prompt.as_str()];
+    let owned = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+    let zenity = ("zenity", owned(&zenity));
+    let kdialog = ("kdialog", owned(&kdialog));
+    let fuzzel = ("fuzzel", owned(&fuzzel));
 
     // fuzzel needs layer-shell, exactly like the Wayland backend.
-    let prompters: &[_] = match backend {
-        Backend::Wayland => &[FUZZEL, ZENITY, KDIALOG],
-        Backend::X11 => &[ZENITY, KDIALOG],
+    let prompters = match backend {
+        Backend::Wayland => vec![fuzzel, zenity, kdialog],
+        Backend::X11 => vec![zenity, kdialog],
     };
     let sock = socket_path.to_path_buf();
     std::thread::spawn(move || {
         let Some(out) = prompters
             .iter()
-            .find_map(|(cmd, args)| std::process::Command::new(cmd).args(*args).output().ok())
+            .find_map(|(cmd, args)| std::process::Command::new(cmd).args(args).output().ok())
         else {
             warn!("no supported desktop input prompter found (fuzzel, zenity, or kdialog)");
             return;
         };
         let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         if out.status.success() && !text.is_empty() {
-            let req = crate::ipc::IpcRequest::Chat { prompt: text };
+            let req = match prompt {
+                Prompt::Chat => crate::ipc::IpcRequest::Chat { prompt: text },
+                Prompt::FoodSearch => crate::ipc::IpcRequest::FindFood { text },
+            };
             let _ = crate::ipc::send_ipc_request(&sock, &req);
         }
     });

@@ -90,6 +90,7 @@ impl FoodItem {
             likability: self.likability,
             buffs: self.buffs.clone(),
             buff_time_mins: self.buff_time_mins,
+            category: self.category.clone(),
         }
     }
 }

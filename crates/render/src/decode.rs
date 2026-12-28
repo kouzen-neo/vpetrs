@@ -48,6 +48,18 @@ impl DecodedClip {
     }
 }
 
+/// A picture shrunk to fit `size` pixels, for menus.
+#[must_use]
+pub fn load_icon(path: &std::path::Path, size: u32) -> Option<tiny_skia::Pixmap> {
+    let image = image::open(path).ok()?.thumbnail(size, size).into_rgba8();
+    let mut pixmap = tiny_skia::Pixmap::new(image.width(), image.height())?;
+    for (out, px) in pixmap.pixels_mut().iter_mut().zip(image.pixels()) {
+        let [r, g, b, a] = px.0;
+        *out = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+    }
+    Some(pixmap)
+}
+
 pub fn decode_png_sequence(
     key: impl Into<String>,
     frames: &[FrameFile],

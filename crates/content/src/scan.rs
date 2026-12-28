@@ -8,10 +8,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
+use vpet_core::schedule::PackageOffer;
 
 use crate::{
     anim::{AnimationIndex, PetConfig, natural_path_cmp},
     buff::BuffDatabase,
+    extras::{self, PhotoDef},
     food::FoodDatabase,
     lang::{LangTable, clean_localized_text, contains_cjk},
     lps::LpsDocument,
@@ -38,6 +40,8 @@ pub struct ContentDatabase {
     pub buffs: BuffDatabase,
     pub texts: TextDatabase,
     pub themes: BTreeMap<String, ThemeDef>,
+    pub packages: Vec<PackageOffer>,
+    pub photos: Vec<PhotoDef>,
     pub lang: LangTable,
     pub warnings: Vec<String>,
 }
@@ -118,6 +122,8 @@ impl ContentDatabase {
                 name
             };
         }
+        extras::localize_photos(&mut self.photos, &self.lang, locale);
+        extras::localize_packages(&mut self.packages, &self.lang, locale);
         self.foods.localize(&self.lang, locale);
         self.buffs.localize(&self.lang, locale);
         self.foods.resolve_buffs(&self.buffs);
@@ -205,7 +211,19 @@ impl ContentDatabase {
                     Ok(doc) => {
                         self.texts.load_lps_doc(&doc);
                         self.buffs.load_lps_doc(&doc);
+                        extras::load_packages(&doc, &mut self.packages);
                     }
+                    Err(err) => self.record_warn(err.to_string()),
+                }
+            }
+        }
+
+        let photo_dir = mod_dir.join("photo");
+        if photo_dir.is_dir() {
+            let file_dir = mod_dir.join("file");
+            for lps_file in list_lps_files(&photo_dir) {
+                match LpsDocument::parse_file(&lps_file) {
+                    Ok(doc) => extras::load_photos(&doc, &file_dir, &mut self.photos),
                     Err(err) => self.record_warn(err.to_string()),
                 }
             }
@@ -323,6 +341,31 @@ mod tests {
         assert!(!db.texts.click_texts().is_empty());
         assert!(db.themes.contains_key("default"));
         assert_eq!(db.buffs.len(), 62);
+        assert_eq!(db.packages.len(), 14);
+        assert!(
+            db.packages.iter().all(|p| !contains_cjk(&p.name)),
+            "{:?}",
+            db.packages
+        );
+        assert!(db.photos.len() > 150, "{}", db.photos.len());
+        assert!(db.photos.iter().all(|p| p.archive.is_file()));
+        eprintln!(
+            "photos {} untitled {} first {:?}",
+            db.photos.len(),
+            db.photos
+                .iter()
+                .filter(|p| p.name.starts_with("Photo "))
+                .count(),
+            db.photos
+                .iter()
+                .take(4)
+                .map(|p| (&p.name, p.requirement()))
+                .collect::<Vec<_>>()
+        );
+        eprintln!(
+            "{:?}",
+            db.packages.iter().map(|p| &p.name).collect::<Vec<_>>()
+        );
         let granted = db
             .foods
             .all()

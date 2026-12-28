@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-28
+
+### Added
+
+- **Calmer, VPet-like rhythm**: the pet decides what to do every 15 seconds with the original's odds, takes random naps and plays poses; liveliness is a setting.
+- **Daily life**: greetings by the hour, sleepy nights, noticing when you are away, a daily gift, Focus mode (25 min study, 5 min break).
+- **Travel** with souvenirs, a **work schedule** with agency packages, and a **photo gallery** (about 200 pictures from VPet, unlocked by playing or bought).
+- Food pictures, search and category filters in the Store and Backpack; `vpet-rs ctl find <text>`.
+- AI chat speaks the Anthropic API when `ai.api_base` is `https://api.anthropic.com/v1`; Gemini works through its OpenAI-compatible address.
+
+### Changed
+
+- The Store now **buys into the Backpack**; eating happens from the Backpack.
+- Quick Snack and Quick Drink pick a random cheap or owned food.
+- Eating the same food again and again is less satisfying.
+- The tray icon is the pet's face.
+
+## [1.8.0]
+
 ### Added
 
 - A release workflow: pushing a `v*` tag publishes a Linux x86_64 build.

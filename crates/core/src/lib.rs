@@ -2,8 +2,10 @@
 //!
 //! Zero workspace dependencies, zero filesystem I/O, zero Wayland/wall-clock calls.
 
+pub mod behaviour;
 pub mod buff;
 pub mod item;
+pub mod life;
 pub mod rng;
 pub mod save;
 pub mod schedule;
@@ -17,7 +19,7 @@ pub use buff::{BuffEffect, BuffGrant, BuffState};
 pub use item::{FoodEffect, Inventory, InventoryItem, MAX_ITEM_STACK};
 pub use rng::DeterministicRng;
 pub use save::{CURRENT_SAVE_VERSION, SaveError, SaveFile, decode_save, encode_save, migrate_save};
-pub use schedule::ScheduledTask;
+pub use schedule::Schedule;
 pub use state::{ActionError, World};
 pub use stats::{PetState, Statistics};
 pub use work::{WorkEnd, WorkKind, WorkReport, WorkSession, WorkSpec};
@@ -78,6 +80,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bought_food_waits_in_the_backpack_until_it_is_eaten() {
+        let mut world = World::default();
+        world.pet.money = 10.0;
+        let food = FoodEffect {
+            name: "Bun".to_owned(),
+            price: 4.0,
+            exp: 0.0,
+            strength: 0.0,
+            strength_food: 10.0,
+            strength_drink: 0.0,
+            feeling: 0.0,
+            health: 0.0,
+            likability: 0.0,
+            buffs: Vec::new(),
+            buff_time_mins: 0,
+            category: "Meal".to_owned(),
+        };
+        assert_eq!(world.buy(&food, 2), Ok(2));
+        assert!(world.buy(&food, 1).is_err());
+        world.feed(&food, 0).unwrap();
+        assert_eq!(world.inventory.count("Bun"), 1);
+        assert!((world.pet.money - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn leveling_and_mode_derivation_follow_vpet_formulas() {
         let mut pet = PetState::new("Loris");
         assert_eq!(pet.level, 1);
@@ -124,6 +151,7 @@ mod tests {
                 },
             }],
             buff_time_mins: 1,
+            category: String::new(),
         };
 
         w1.feed(&apple, 1_000).unwrap();
@@ -223,7 +251,7 @@ mod tests {
             pet: PetState,
             inventory: Vec<InventoryItem>,
             buffs: Vec<BuffState>,
-            schedule: Vec<ScheduledTask>,
+            schedule: Vec<()>,
             statistics: Statistics,
             rng_state: u64,
             output_positions: std::collections::BTreeMap<String, (i32, i32)>,
@@ -235,7 +263,7 @@ mod tests {
             pet: save.pet,
             inventory: save.inventory,
             buffs: save.buffs,
-            schedule: save.schedule,
+            schedule: Vec::new(),
             statistics: save.statistics,
             rng_state: save.rng_state,
             output_positions: save.output_positions,
@@ -350,6 +378,7 @@ mod tests {
             likability: 1.0,
             buffs: Vec::new(),
             buff_time_mins: 5,
+            category: String::new(),
         };
 
         // 864,000 ticks at 10 Hz = 24 full hours of continuous desktop runtime.

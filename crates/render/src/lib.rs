@@ -17,11 +17,12 @@ pub use canvas::{
 pub use damage::DamageRect;
 pub use decode::{
     DecodedClip, RenderedFrame, decode_animated_file, decode_animation_source, decode_png_sequence,
+    load_icon,
 };
 pub use food::compose_food_animation;
 pub use loader::AsyncClipLoader;
 pub use menu::{
-    ContextMenuRenderer, MenuEntry, MenuHit, MenuStyle, PAD_Y, RenderedMenu, card_height,
+    ContextMenuRenderer, ICON_PX, MenuEntry, MenuHit, MenuStyle, PAD_Y, RenderedMenu, card_height,
 };
 pub use text::{BubbleRenderer, BubbleStyle, compose_pet_and_bubble, compose_scene};
-pub use tiny_skia::Pixmap;
+pub use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};

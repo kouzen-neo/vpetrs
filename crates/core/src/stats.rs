@@ -11,6 +11,25 @@ pub struct Statistics {
     pub times_petted: u64,
     pub works_completed: u64,
     pub pixels_walked: u64,
+    /// Totals under the original's statistic names (`stat_total_time`, `stat_betterbuy`, ...).
+    #[serde(default)]
+    pub counters: std::collections::BTreeMap<String, f64>,
+}
+
+impl Statistics {
+    pub fn count(&mut self, name: &str, amount: f64) {
+        *self.counters.entry(name.to_owned()).or_insert(0.0) += amount;
+    }
+
+    /// A statistic by its original name.
+    #[must_use]
+    pub fn value(&self, name: &str) -> f64 {
+        match name {
+            "stat_move_length" => self.pixels_walked as f64,
+            "stat_touch_head" => self.times_petted as f64,
+            _ => self.counters.get(name).copied().unwrap_or(0.0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

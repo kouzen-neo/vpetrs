@@ -21,7 +21,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "1.8.0"
+version = "1.9.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -58,7 +58,8 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "system"] }
 calloop = { version = "0.14", features = ["signals"] }
 calloop-wayland-source = "0.4"
-x11rb = { version = "0.13", features = ["randr", "shape"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+x11rb = { version = "0.13", features = ["randr", "screensaver", "shape"] }
 
 [profile.dev]
 debug = 0

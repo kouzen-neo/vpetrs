@@ -30,6 +30,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "arc-swap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -455,6 +464,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -529,7 +549,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1380,7 +1400,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1692,7 +1712,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2066,7 +2086,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpet-app"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "anyhow",
  "calloop",
@@ -2086,11 +2106,12 @@ dependencies = [
  "vpet-render",
  "vpet-wayland",
  "vpet-x11",
+ "zip",
 ]
 
 [[package]]
 name = "vpet-content"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -2100,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "vpet-core"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "rmp-serde",
  "serde",
@@ -2109,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "vpet-mods"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "thiserror",
  "tracing",
@@ -2119,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "vpet-render"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cosmic-text",
  "image",
@@ -2131,11 +2152,11 @@ dependencies = [
 
 [[package]]
 name = "vpet-steam"
-version = "1.8.0"
+version = "1.9.0"
 
 [[package]]
 name = "vpet-wayland"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "calloop",
  "calloop-wayland-source",
@@ -2150,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "vpet-x11"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "calloop",
  "thiserror",
@@ -2654,6 +2675,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap",
+ "memchr",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2664,6 +2700,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zvariant"

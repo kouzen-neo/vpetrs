@@ -441,6 +441,23 @@ impl X11Shell {
         self.pet_pos = (x.clamp(-sw, mw), y.clamp(-sh, (mh - sh).max(0)));
     }
 
+    /// Whether the user has not touched mouse or keyboard for a while; `None` without the
+    /// MIT-SCREEN-SAVER extension (and on XWayland, which only sees X windows).
+    #[must_use]
+    pub fn user_idle(&self) -> Option<bool> {
+        use x11rb::protocol::screensaver::ConnectionExt as _;
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return None;
+        }
+        let info = self
+            .conn
+            .screensaver_query_info(self.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(info.ms_since_user_input >= vpet_wayland::IDLE_AFTER_MS)
+    }
+
     pub fn set_click_through(&mut self, enabled: bool) {
         if self.config.click_through != enabled {
             self.config.click_through = enabled;

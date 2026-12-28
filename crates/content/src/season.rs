@@ -63,7 +63,7 @@ impl Holiday {
         }
     }
 
-    fn date_in(self, year: i64) -> Option<MonthDay> {
+    pub(crate) fn date_in(self, year: i64) -> Option<MonthDay> {
         let lunar = || LUNAR.iter().find(|row| row.0 == year);
         match self {
             Self::NewYear => Some((1, 1)),
@@ -90,7 +90,8 @@ impl Holiday {
 }
 
 /// Days since 1970-01-01 of a Gregorian date.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+#[must_use]
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

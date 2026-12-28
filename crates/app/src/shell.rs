@@ -154,6 +154,7 @@ impl DesktopShell {
         fn visible(&self) -> bool;
         fn layer_mode(&self) -> LayerMode;
         fn sprite_logical_size(&self) -> (u32, u32);
+        fn user_idle(&self) -> Option<bool>;
     }
 
     delegate_mut! {

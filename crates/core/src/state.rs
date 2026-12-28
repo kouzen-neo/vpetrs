@@ -9,8 +9,9 @@ use crate::{
     ModeType,
     buff::{BuffEffect, BuffState, activity},
     item::{FoodEffect, Inventory},
+    life::{self, Destination, Focus, FocusEvent, Trip, TripReport},
     rng::DeterministicRng,
-    schedule::ScheduledTask,
+    schedule::{self, Package, PackageOffer, Schedule},
     stats::{PetState, Statistics},
     work::{WorkEnd, WorkKind, WorkReport, WorkSession},
 };
@@ -23,6 +24,12 @@ pub enum ActionError {
     LevelTooLow { current: u32, required: u32 },
     #[error("too sick to work, needs medicine and rest first")]
     TooIll,
+    #[error("not enough money")]
+    TooExpensive,
+    #[error("the pet is away on a trip")]
+    Away,
+    #[error("sign a {0} package first")]
+    NoPackage(&'static str),
 }
 
 /// Simulated seconds between two [`World::logic_step`] calls (`Setting.LogicInterval`).
@@ -37,7 +44,16 @@ pub struct World {
     pub inventory: Inventory,
     pub buffs: Vec<BuffState>,
     pub active_work: Option<WorkSession>,
-    pub schedule: Vec<ScheduledTask>,
+    pub planner: Schedule,
+    /// When each food is fresh again after being eaten.
+    pub satiety: BTreeMap<String, i64>,
+    /// Local day number of the last daily gift.
+    pub gift_day: i64,
+    pub trip: Option<Trip>,
+    pub focus: Option<Focus>,
+    /// Gallery photos already unlocked.
+    pub photos: std::collections::BTreeSet<String>,
+    pub prefs: life::Prefs,
     pub statistics: Statistics,
     pub rng: DeterministicRng,
     pub output_positions: BTreeMap<String, (i32, i32)>,
@@ -61,7 +77,13 @@ impl World {
             inventory: Inventory::default(),
             buffs: Vec::new(),
             active_work: None,
-            schedule: Vec::new(),
+            planner: Schedule::default(),
+            satiety: BTreeMap::new(),
+            gift_day: 0,
+            trip: None,
+            focus: None,
+            photos: std::collections::BTreeSet::new(),
+            prefs: life::Prefs::default(),
             statistics: Statistics::default(),
             rng: DeterministicRng::from_seed(seed),
             output_positions: BTreeMap::new(),
@@ -101,6 +123,26 @@ impl World {
         self.since_interaction_secs = 0.0;
     }
 
+    /// Put `count` of `food` into the backpack; returns how many are there now.
+    ///
+    /// # Errors
+    /// Returns [`ActionError::InsufficientFunds`] when the pet cannot pay for all of them.
+    pub fn buy(&mut self, food: &FoodEffect, count: u32) -> Result<u32, ActionError> {
+        let cost = food.price.max(0.0) * f64::from(count);
+        if cost > self.pet.money {
+            return Err(ActionError::InsufficientFunds);
+        }
+        self.pet.money -= cost;
+        self.record_purchase(&food.category, cost);
+        Ok(self.inventory.add(&food.name, count))
+    }
+
+    fn record_purchase(&mut self, category: &str, cost: f64) {
+        self.statistics.count("stat_betterbuy", cost);
+        let category = category.to_ascii_lowercase();
+        self.statistics.count(&format!("stat_bb_{category}"), cost);
+    }
+
     /// Feed `food` from inventory if owned, otherwise purchase with `pet.money`.
     pub fn feed(&mut self, food: &FoodEffect, now_unix: i64) -> Result<u32, ActionError> {
         if !self.inventory.consume(&food.name, 1) {
@@ -108,18 +150,33 @@ impl World {
                 return Err(ActionError::InsufficientFunds);
             }
             self.pet.money = (self.pet.money - food.price.max(0.0)).max(0.0);
+            self.record_purchase(&food.category, food.price.max(0.0));
         }
 
         self.note_interaction();
+        // Gifts take longer to be welcome again.
+        let step = if food.category.eq_ignore_ascii_case("gift") {
+            2.0
+        } else {
+            1.5
+        };
+        let hours = self
+            .satiety
+            .get(&food.name)
+            .map_or(0.0, |until| (until - now_unix).max(0) as f64 / 3600.0);
+        let (body, mood) = life::eat_rates(hours, step);
+        self.satiety.retain(|_, until| *until > now_unix);
+        self.satiety.insert(
+            food.name.clone(),
+            now_unix + ((hours + step) * 3600.0) as i64,
+        );
+        let buff_mins = (f64::from(food.buff_time_mins) * mood).round() as u32;
         // A new buff already counts for the food that grants it.
-        if food.buff_time_mins > 0 {
+        if buff_mins > 0 {
             for grant in &food.buffs {
                 self.buffs.retain(|b| b.id != grant.id);
                 self.buffs.push(BuffState::from_grant(
-                    grant,
-                    &food.name,
-                    now_unix,
-                    food.buff_time_mins,
+                    grant, &food.name, now_unix, buff_mins,
                 ));
             }
         }
@@ -128,22 +185,23 @@ impl World {
         // Buffs only strengthen benefits; side effects keep their full size.
         let gain = |value: f64, factor: f64| if value > 0.0 { value * factor } else { value };
 
-        let gained_levels = self.pet.add_exp(gain(food.exp, m.experience));
-        let half_s = gain(food.strength, m.strength) * 0.5;
+        let gained_levels = self.pet.add_exp(gain(food.exp, m.experience * mood));
+        let half_s = gain(food.strength, m.strength * body) * 0.5;
         self.pet.add_strength(half_s);
         self.pet.store_strength += half_s;
 
-        let half_f = gain(food.strength_food, m.food) * 0.5;
+        let half_f = gain(food.strength_food, m.food * body) * 0.5;
         self.pet.add_food(half_f);
         self.pet.store_strength_food += half_f;
 
-        let half_d = gain(food.strength_drink, m.drink) * 0.5;
+        let half_d = gain(food.strength_drink, m.drink * body) * 0.5;
         self.pet.add_drink(half_d);
         self.pet.store_strength_drink += half_d;
 
-        self.pet.add_feeling(gain(food.feeling, m.feeling));
-        self.pet.add_health(gain(food.health, m.health));
-        self.pet.add_likability(gain(food.likability, m.likability));
+        self.pet.add_feeling(gain(food.feeling, m.feeling * mood));
+        self.pet.add_health(gain(food.health, m.health * body));
+        self.pet
+            .add_likability(gain(food.likability, m.likability * mood));
 
         self.pet.mode = self.pet.cal_mode();
         self.statistics.times_fed += 1;
@@ -187,14 +245,212 @@ impl World {
         if self.pet.mode == ModeType::Ill {
             return Err(ActionError::TooIll);
         }
+        if self.trip.is_some() {
+            return Err(ActionError::Away);
+        }
         self.note_interaction();
         self.pet.sleeping = false;
         self.active_work = Some(session);
         Ok(())
     }
 
+    /// Three random foods, once per local day.
+    pub fn claim_daily_gift(&mut self, local_day: i64, catalog: &[String]) -> Option<Vec<String>> {
+        if local_day <= self.gift_day || catalog.is_empty() {
+            return None;
+        }
+        self.gift_day = local_day;
+        self.statistics.count("eval_active_days", 1.0);
+        Some(self.random_items(life::GIFT_SIZE, catalog))
+    }
+
+    /// Put `count` random entries of `catalog` into the backpack.
+    fn random_items(&mut self, count: usize, catalog: &[String]) -> Vec<String> {
+        if catalog.is_empty() {
+            return Vec::new();
+        }
+        (0..count)
+            .map(|_| {
+                let name = catalog[(self.rng.next_u64() % catalog.len() as u64) as usize].clone();
+                self.inventory.add(&name, 1);
+                name
+            })
+            .collect()
+    }
+
+    pub fn start_trip(&mut self, to: &Destination, now_unix: i64) -> Result<(), ActionError> {
+        if self.trip.is_some() {
+            return Err(ActionError::Away);
+        }
+        if self.pet.mode == ModeType::Ill {
+            return Err(ActionError::TooIll);
+        }
+        if self.pet.money < to.cost {
+            return Err(ActionError::TooExpensive);
+        }
+        self.pet.money -= to.cost;
+        self.cancel_work();
+        self.pet.sleeping = false;
+        self.focus = None;
+        self.note_interaction();
+        self.trip = Some(Trip {
+            place: to.name.to_owned(),
+            ends_at_unix: now_unix + i64::from(to.mins) * 60,
+        });
+        Ok(())
+    }
+
+    /// Bring the pet home early: no souvenirs, no refund.
+    pub fn recall_trip(&mut self) -> bool {
+        self.trip.take().is_some()
+    }
+
+    /// The report of a trip that has ended.
+    pub fn finish_trip(&mut self, now_unix: i64, catalog: &[String]) -> Option<TripReport> {
+        if self.trip.as_ref()?.ends_at_unix > now_unix {
+            return None;
+        }
+        let trip = self.trip.take()?;
+        let to = life::destination(&trip.place)?;
+        self.note_interaction();
+        self.pet.add_feeling(to.feeling);
+        let _ = self.pet.add_exp(to.exp);
+        Some(TripReport {
+            place: trip.place,
+            souvenirs: self.random_items(to.souvenirs, catalog),
+        })
+    }
+
+    pub const fn toggle_focus(&mut self, now_unix: i64) -> bool {
+        self.focus = if self.focus.is_some() {
+            None
+        } else {
+            Some(Focus::start(now_unix))
+        };
+        self.focus.is_some()
+    }
+
+    /// Move the focus timer on when a phase is over.
+    pub fn focus_step(&mut self, now_unix: i64) -> Option<FocusEvent> {
+        let focus = self.focus?;
+        if now_unix < focus.ends_at_unix {
+            return None;
+        }
+        if focus.resting {
+            self.focus = Some(Focus {
+                resting: false,
+                ends_at_unix: now_unix + i64::from(life::FOCUS_MINS) * 60,
+                round: focus.round + 1,
+            });
+            return Some(FocusEvent::Focus);
+        }
+        // A finished round cheers the pet up.
+        self.note_interaction();
+        self.pet.add_feeling(5.0);
+        let _ = self.pet.add_exp(25.0);
+        if focus.round >= life::FOCUS_ROUNDS {
+            self.focus = None;
+            return Some(FocusEvent::Done);
+        }
+        self.focus = Some(Focus {
+            resting: true,
+            ends_at_unix: now_unix + i64::from(life::BREAK_MINS) * 60,
+            round: focus.round,
+        });
+        Some(FocusEvent::Break)
+    }
+
+    /// Sign `offer` for the pet's level, getting back the unused part of the package it replaces.
+    pub fn sign_package(&mut self, offer: &PackageOffer, now_unix: i64) -> Result<(), ActionError> {
+        let level = self.pet.level;
+        let price = offer.price_for(level);
+        let refund = self
+            .planner
+            .package(offer.kind)
+            .filter(|p| p.is_active(now_unix))
+            .map_or(0.0, |p| p.refund(now_unix));
+        if price > self.pet.money + refund {
+            return Err(ActionError::TooExpensive);
+        }
+        let Some(slot) = self.planner.package_mut(offer.kind) else {
+            return Err(ActionError::NoPackage("work or study"));
+        };
+        *slot = Some(Package {
+            offer: offer.clone(),
+            signed_level: level,
+            paid: price,
+            ends_at_unix: now_unix + i64::from(offer.days) * 86_400,
+            auto_renew: true,
+        });
+        self.pet.money += refund - price;
+        Ok(())
+    }
+
+    /// The activity the running schedule wants to start now. Call every tick.
+    pub fn schedule_next(&mut self, dt_secs: f64) -> Option<String> {
+        if !self.planner.running || self.active_work.is_some() || self.trip.is_some() {
+            return None;
+        }
+        if self.planner.rest_secs > 0.0 {
+            self.planner.rest_secs -= dt_secs;
+            return None;
+        }
+        if self.planner.entries.is_empty() {
+            self.planner.stop();
+            return None;
+        }
+        let at = self.planner.next % self.planner.entries.len();
+        self.planner.next = at + 1;
+        match &self.planner.entries[at] {
+            schedule::Entry::Break { mins } => {
+                self.planner.rest_secs = f64::from(*mins) * 60.0;
+                None
+            }
+            schedule::Entry::Activity(name) => Some(name.clone()),
+        }
+    }
+
+    /// Start a scheduled activity. Work and study need a package that covers their level,
+    /// which keeps the agency's commission. A failure stops the schedule.
+    pub fn start_scheduled(
+        &mut self,
+        mut session: WorkSession,
+        required_level: u32,
+        now_unix: i64,
+    ) -> Result<(), ActionError> {
+        let kind = session.spec.kind;
+        if kind != WorkKind::Play {
+            let renew = self
+                .planner
+                .package(kind)
+                .filter(|p| p.auto_renew && !p.is_active(now_unix))
+                .map(|p| p.offer.clone());
+            if let Some(offer) = renew {
+                // Without the money it stays expired and is reported below.
+                let _ = self.sign_package(&offer, now_unix);
+            }
+            let Some(package) = self
+                .planner
+                .package(kind)
+                .filter(|p| p.is_active(now_unix))
+                .filter(|p| p.offer.covers(p.signed_level) >= required_level)
+            else {
+                self.planner.stop();
+                return Err(ActionError::NoPackage(kind.as_str()));
+            };
+            session.share = 1.0 - package.offer.commission;
+        }
+        self.start_work(session, required_level).inspect_err(|_| {
+            self.planner.stop();
+        })?;
+        self.planner.rest_secs = schedule::BREAK_SECS;
+        Ok(())
+    }
+
     /// Stop the current activity early. What was earned so far is kept, without the bonus.
     pub fn cancel_work(&mut self) -> Option<WorkReport> {
+        // Stopping by hand also stops the schedule that would start the next one.
+        self.planner.stop();
         self.active_work.take().map(|w| w.report(WorkEnd::Canceled))
     }
 
@@ -227,6 +483,7 @@ impl World {
             return Some(work.report(WorkEnd::Completed));
         }
         if self.pet.mode == ModeType::Ill {
+            self.planner.stop();
             return Some(work.report(WorkEnd::TooIll));
         }
         self.active_work = Some(work);
@@ -255,6 +512,16 @@ impl World {
     fn logic_step(&mut self) {
         let m = self.modifiers(self.current_activity());
         self.pet.store_take();
+        self.statistics.count("stat_total_time", LOGIC_PERIOD_SECS);
+        let time_stat = match &self.active_work {
+            Some(w) if w.spec.kind == WorkKind::Work => Some("stat_work_time"),
+            Some(w) if w.spec.kind == WorkKind::Study => Some("stat_study_time"),
+            None if self.pet.sleeping => Some("stat_sleep_time"),
+            _ => None,
+        };
+        if let Some(name) = time_stat {
+            self.statistics.count(name, LOGIC_PERIOD_SECS);
+        }
 
         let idle_mins = self.since_interaction_secs / 60.0;
         let mood_drop = if idle_mins < 1.0 {
@@ -418,6 +685,7 @@ impl World {
         } else {
             mood_drop * (0.5 + spec.feeling / 2.0) * m.feeling_cost
         };
+        let earned = earned * work.share;
         self.pay(work.spec.kind, earned);
         work.earned += earned;
         self.pet.spend_needs(0.0, 0.0, feeling, m.health_cost);

@@ -21,6 +21,9 @@ pub struct FoodEffect {
     pub likability: f64,
     pub buffs: Vec<BuffGrant>,
     pub buff_time_mins: u32,
+    /// Store category (`Meal`, `Snack`, `Drink`, `Drug`, `Gift`, ...).
+    #[serde(default)]
+    pub category: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

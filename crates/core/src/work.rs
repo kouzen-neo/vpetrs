@@ -53,6 +53,13 @@ pub struct WorkSession {
     pub total_secs: f64,
     /// Money or experience collected so far, without the finish bonus.
     pub earned: f64,
+    /// Part of the earnings the pet keeps: less than 1 when an agency takes a commission.
+    #[serde(default = "full_share")]
+    pub share: f64,
+}
+
+const fn full_share() -> f64 {
+    1.0
 }
 
 impl WorkSession {
@@ -64,6 +71,7 @@ impl WorkSession {
             remaining_secs: total_secs,
             total_secs,
             earned: 0.0,
+            share: 1.0,
         }
     }
 

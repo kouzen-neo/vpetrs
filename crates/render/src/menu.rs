@@ -1,13 +1,13 @@
 //! Desktop context menu shaping and rasterization via `cosmic-text` + `tiny-skia`
 //! matching Waybar Everforest theme with graphical vector checkboxes and cascading submenus.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use cosmic_text::{
     Attrs, Buffer, Color as CtColor, Family, FontSystem, Metrics, Shaping, SwashCache, fontdb,
 };
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
 };
 
 /// Progress bar drawn below an entry's label.
@@ -31,7 +31,14 @@ pub struct MenuEntry {
     /// Submenu opened by this entry; drawn with an arrow on the right.
     pub submenu_id: Option<u32>,
     pub meter: Option<Meter>,
+    /// Buttons side by side, such as filters: `(id, label, selected)`.
+    pub chips: Vec<(u32, String, bool)>,
+    /// Picture before the label, such as a food.
+    pub icon: Option<Arc<Pixmap>>,
 }
+
+/// Side length of an entry's picture.
+pub const ICON_PX: u32 = 30;
 
 impl MenuEntry {
     #[must_use]
@@ -75,6 +82,15 @@ impl MenuEntry {
         }
     }
 
+    /// A row of equally wide buttons.
+    #[must_use]
+    pub fn chips(chips: Vec<(u32, String, bool)>) -> Self {
+        Self {
+            chips,
+            ..Self::default()
+        }
+    }
+
     /// Text that cannot be clicked.
     #[must_use]
     pub fn info(label: impl Into<String>) -> Self {
@@ -104,6 +120,12 @@ impl MenuEntry {
     }
 
     #[must_use]
+    pub fn icon(mut self, icon: Arc<Pixmap>) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -117,6 +139,8 @@ impl MenuEntry {
             9
         } else if self.meter.is_some() {
             27
+        } else if self.icon.is_some() {
+            34
         } else {
             26
         }
@@ -126,6 +150,13 @@ impl MenuEntry {
 const PAD_X: i32 = 10;
 /// Vertical card padding above the first and below the last entry.
 pub const PAD_Y: i32 = 6;
+
+/// `(x, width)` of each of `count` chips across a card.
+fn chip_spans(card_x: i32, card_w: u32, count: usize) -> impl Iterator<Item = (i32, i32)> {
+    let count = count.max(1) as i32;
+    let width = (card_w as i32 - PAD_X * 2) / count;
+    (0..count).map(move |i| (card_x + PAD_X + i * width, width - 4))
+}
 
 /// Height of a menu card holding `entries`.
 #[must_use]
@@ -328,7 +359,15 @@ impl ContextMenuRenderer {
             let mut y = pos.1 + PAD_Y;
             for entry in entries {
                 let height = entry.height();
-                if !entry.is_header && !entry.is_separator && !entry.disabled {
+                let spans = chip_spans(pos.0, width, entry.chips.len());
+                for ((id, ..), (x, w)) in entry.chips.iter().zip(spans) {
+                    item_rects.push((*id, x, y, w.max(1) as u32, height as u32));
+                }
+                if entry.chips.is_empty()
+                    && !entry.is_header
+                    && !entry.is_separator
+                    && !entry.disabled
+                {
                     item_rects.push((
                         entry.id,
                         pos.0 + PAD_X,
@@ -491,6 +530,31 @@ impl ContextMenuRenderer {
                 y += height;
                 continue;
             }
+            if !entry.chips.is_empty() {
+                let spans = chip_spans(card_x, card_w, entry.chips.len());
+                for ((id, label, selected), (x, w)) in entry.chips.iter().zip(spans) {
+                    let fill = if *selected {
+                        style.check_bg_rgba
+                    } else if hovered_id == Some(*id) {
+                        style.hover_bg_rgba
+                    } else {
+                        style.header_bg_rgba
+                    };
+                    fill_round_rect(pixmap, [x, y + 1, w, height - 3], 6.0, fill);
+                    let mut buffer = self.shape_line(label, small_px, w - 6);
+                    let text_x = x + (w - text_width(&buffer)) / 2;
+                    let line_h = (small_px * 1.3).ceil() as i32;
+                    let rgba = if *selected {
+                        style.bg_rgba
+                    } else {
+                        style.text_rgba
+                    };
+                    let text_y = y + (height - line_h) / 2;
+                    self.draw_buffer(pixmap, &mut buffer, text_x, text_y, rgba);
+                }
+                y += height;
+                continue;
+            }
             if entry.is_header {
                 fill_round_rect(
                     pixmap,
@@ -529,6 +593,21 @@ impl ContextMenuRenderer {
             if let Some(checked) = entry.checked {
                 draw_checkbox(pixmap, left as f32, y as f32 + 6.0, checked, style);
                 label_x += 24;
+            }
+            if let Some(icon) = &entry.icon {
+                let paint = PixmapPaint {
+                    opacity: if dimmed { 0.45 } else { 1.0 },
+                    ..PixmapPaint::default()
+                };
+                pixmap.draw_pixmap(
+                    label_x + (ICON_PX as i32 - icon.width() as i32) / 2,
+                    y + (height - icon.height() as i32) / 2,
+                    icon.as_ref().as_ref(),
+                    &paint,
+                    Transform::identity(),
+                    None,
+                );
+                label_x += ICON_PX as i32 + 8;
             }
             let mut label_end = right;
             if entry.submenu_id.is_some() {

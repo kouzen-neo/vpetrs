@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod buff;
+pub mod extras;
 pub mod food;
 pub mod lang;
 pub mod lps;
@@ -18,6 +19,7 @@ pub use anim::{
     parse_frame_duration_ms,
 };
 pub use buff::BuffDatabase;
+pub use extras::PhotoDef;
 pub use food::{FoodDatabase, FoodItem};
 pub use lang::{LangTable, clean_localized_text, contains_cjk};
 pub use lps::{LpsDocument, LpsError, LpsLine, LpsSub, unescape_lps};

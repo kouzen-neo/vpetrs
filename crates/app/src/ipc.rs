@@ -26,25 +26,52 @@ pub enum IpcRequest {
     Show,
     Hide,
     ToggleClickthrough,
-    Layer { mode: String },
-    Feed { item: String },
-    Buy { item: String, count: u32 },
-    SetMoney { amount: f64 },
+    Layer {
+        mode: String,
+    },
+    Feed {
+        item: String,
+    },
+    Buy {
+        item: String,
+        count: u32,
+    },
+    SetMoney {
+        amount: f64,
+    },
     ListInventory,
-    Dance { loops: Option<u32> },
+    Dance {
+        loops: Option<u32>,
+    },
     Sleep,
     Wake,
     ToggleSelfCare,
     ToggleAutoWork,
-    Say { text: String },
-    Chat { prompt: String },
+    Say {
+        text: String,
+    },
+    Chat {
+        prompt: String,
+    },
     PromptInput,
+    /// Show the store filtered by name.
+    FindFood {
+        text: String,
+    },
     ListWorks,
-    Work { name: Option<String> },
+    Work {
+        name: Option<String>,
+    },
     CancelWork,
-    ListFoods { category: Option<String> },
-    SideHide { left: Option<bool> },
-    Climb { side: Option<String> },
+    ListFoods {
+        category: Option<String>,
+    },
+    SideHide {
+        left: Option<bool>,
+    },
+    Climb {
+        side: Option<String>,
+    },
     Bday,
     Reload,
     Status,

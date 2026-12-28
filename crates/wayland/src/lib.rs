@@ -12,4 +12,6 @@ pub use input::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerTracker, SurfaceEvent};
 pub use output::{OutputDescriptor, OutputTracker};
 pub use region::{RectI32, alpha_mask_rects_scaled};
 pub use shm::{PreparedFrame, ShmPoolError, ShmSwapchain};
-pub use surface::{LayerMode, MAX_INPUT_REGION_RECTS, SurfaceConfig, WaylandError, WaylandShell};
+pub use surface::{
+    IDLE_AFTER_MS, LayerMode, MAX_INPUT_REGION_RECTS, SurfaceConfig, WaylandError, WaylandShell,
+};

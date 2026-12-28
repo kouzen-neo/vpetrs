@@ -11,8 +11,9 @@ use thiserror::Error;
 use crate::{
     buff::BuffState,
     item::{Inventory, InventoryItem},
+    life::{Focus, Prefs, Trip},
     rng::DeterministicRng,
-    schedule::ScheduledTask,
+    schedule::Schedule,
     state::World,
     stats::{PetState, Statistics},
     work::WorkSession,
@@ -41,7 +42,21 @@ pub struct SaveFile {
     /// Absent in saves written before work sessions were persisted.
     #[serde(default)]
     pub active_work: Option<WorkSession>,
-    pub schedule: Vec<ScheduledTask>,
+    // Saves from before these features lack the fields below.
+    #[serde(default)]
+    pub planner: Schedule,
+    #[serde(default)]
+    pub satiety: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub gift_day: i64,
+    #[serde(default)]
+    pub trip: Option<Trip>,
+    #[serde(default)]
+    pub focus: Option<Focus>,
+    #[serde(default)]
+    pub photos: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub prefs: Prefs,
     pub statistics: Statistics,
     pub rng_state: u64,
     pub output_positions: BTreeMap<String, (i32, i32)>,
@@ -58,7 +73,13 @@ impl SaveFile {
             inventory: world.inventory.to_items(),
             buffs: world.buffs.clone(),
             active_work: world.active_work.clone(),
-            schedule: world.schedule.clone(),
+            planner: world.planner.clone(),
+            satiety: world.satiety.clone(),
+            gift_day: world.gift_day,
+            trip: world.trip.clone(),
+            focus: world.focus,
+            photos: world.photos.clone(),
+            prefs: world.prefs,
             statistics: world.statistics.clone(),
             rng_state: world.rng.state(),
             output_positions: world.output_positions.clone(),
@@ -74,7 +95,13 @@ impl SaveFile {
         w.inventory = Inventory::from_items(&self.inventory);
         w.buffs = self.buffs;
         w.active_work = self.active_work;
-        w.schedule = self.schedule;
+        w.planner = self.planner;
+        w.satiety = self.satiety;
+        w.gift_day = self.gift_day;
+        w.trip = self.trip;
+        w.focus = self.focus;
+        w.photos = self.photos;
+        w.prefs = self.prefs;
         w.statistics = self.statistics;
         w.rng = DeterministicRng::from_seed(self.rng_state);
         w.output_positions = self.output_positions;

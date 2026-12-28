@@ -154,6 +154,8 @@ enum CtlAction {
     Chat { prompt: String },
     /// Open a desktop input prompter (fuzzel, zenity, or kdialog) to chat with the pet
     PromptChat,
+    /// Show the store filtered by a food name.
+    Find { text: String },
     /// List available work, study, and play tasks
     Works,
     /// Start a work, study, or play task by name (or first available if omitted)
@@ -262,6 +264,7 @@ fn try_main() -> Result<()> {
                 CtlAction::Say { text } => IpcRequest::Say { text },
                 CtlAction::Chat { prompt } => IpcRequest::Chat { prompt },
                 CtlAction::PromptChat => IpcRequest::PromptInput,
+                CtlAction::Find { text } => IpcRequest::FindFood { text },
                 CtlAction::Works => IpcRequest::ListWorks,
                 CtlAction::Work { name } => {
                     let opt = if name.trim().is_empty() {

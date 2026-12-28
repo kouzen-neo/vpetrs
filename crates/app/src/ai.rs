@@ -1,4 +1,4 @@
-//! Background LLM AI chat worker compatible with OpenAI, Ollama, LM Studio, and DeepSeek endpoints.
+//! Background LLM AI chat worker compatible with OpenAI, Ollama, LM Studio, and Gemini and Anthropic endpoints.
 
 use std::{
     sync::mpsc::{self, Receiver, Sender},
@@ -101,6 +101,9 @@ fn execute_chat_query(config: &AiSection, user_prompt: &str) -> Result<String, S
     }
 
     let base = config.api_base.trim().trim_end_matches('/');
+    if base.contains("api.anthropic.com") {
+        return execute_anthropic_query(config, base, user_prompt);
+    }
     let endpoint = if base.ends_with("/chat/completions") {
         base.to_owned()
     } else {
@@ -188,6 +191,86 @@ fn execute_chat_query(config: &AiSection, user_prompt: &str) -> Result<String, S
     ))
 }
 
+/// Models whose refusals the API can retry on another model by itself.
+fn has_server_fallback(model: &str) -> bool {
+    [
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
+    ]
+    .iter()
+    .any(|prefix| model.starts_with(prefix))
+}
+
+/// The Anthropic Messages API: `x-api-key`, a top-level system prompt and content blocks.
+fn execute_anthropic_query(
+    config: &AiSection,
+    base: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    let base = base.trim_end_matches("/messages").trim_end_matches("/v1");
+    let endpoint = format!("{base}/v1/messages");
+    let model = config.model.trim();
+
+    // Thinking counts against `max_tokens`, so leave room beyond the short reply.
+    let mut payload = serde_json::json!({
+        "model": model,
+        "max_tokens": 8000,
+        "system": config.system_prompt,
+        "messages": [{"role": "user", "content": user_prompt}],
+    });
+    let fallback = has_server_fallback(model);
+    if fallback {
+        payload["fallbacks"] = "default".into();
+    }
+
+    let timeout = Duration::from_secs(config.timeout_secs.clamp(3, 60));
+    let ureq_cfg = ureq::config::Config::builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build();
+    let mut req = ureq::Agent::new_with_config(ureq_cfg)
+        .post(&endpoint)
+        .header("content-type", "application/json")
+        .header("x-api-key", config.api_key.trim())
+        .header("anthropic-version", "2023-06-01");
+    if fallback {
+        req = req.header("anthropic-beta", "server-side-fallback-2026-07-01");
+    }
+    let raw = req
+        .send(payload.to_string().as_bytes())
+        .map_err(|e| format!("HTTP request to {endpoint} failed: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("failed to read response body: {e}"))?;
+    anthropic_reply(&raw)
+}
+
+fn anthropic_reply(raw: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid LLM response: {e}"))?;
+    if let Some(message) = value.pointer("/error/message").and_then(|v| v.as_str()) {
+        return Err(message.to_owned());
+    }
+    if value["stop_reason"] == "refusal" {
+        return Err("the model declined to answer".to_owned());
+    }
+    let text: String = value["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    let text = text.trim().replace('\r', "");
+    if text.is_empty() {
+        Err("empty LLM response".to_owned())
+    } else {
+        Ok(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{net::TcpListener, time::Instant};
@@ -209,5 +292,17 @@ mod tests {
         let start = Instant::now();
         drop(worker);
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn anthropic_replies_skip_thinking_and_report_errors() {
+        let ok = r#"{"stop_reason":"end_turn","content":[
+            {"type":"thinking","thinking":""},{"type":"text","text":" Hi! "}]}"#;
+        assert_eq!(anthropic_reply(ok).unwrap(), "Hi!");
+        assert_eq!(
+            anthropic_reply(r#"{"error":{"message":"bad key"}}"#).unwrap_err(),
+            "bad key"
+        );
+        assert!(anthropic_reply(r#"{"stop_reason":"refusal","content":[]}"#).is_err());
     }
 }

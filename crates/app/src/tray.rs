@@ -1,11 +1,15 @@
 //! StatusNotifierItem (`ksni`) system tray menu for waybar.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use calloop::channel::Sender;
 use ksni::blocking::{Handle, TrayMethods};
 use tracing::warn;
-use vpet_render::procedural_mascot_pixmap;
+use vpet_render::{
+    FilterQuality, Pixmap, PixmapPaint, Transform, load_icon, procedural_mascot_pixmap,
+};
+
+const ICON_SIZE: u32 = 64;
 
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
@@ -15,6 +19,7 @@ pub enum TrayCommand {
     ToggleSleep,
     ToggleSelfCare,
     ToggleAutoWork,
+    BuyItem(String),
     FeedSnack,
     GiveWater,
     FeedItem(String),
@@ -104,8 +109,8 @@ impl ksni::Tray for VPetTray {
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         vec![ksni::Icon {
-            width: 32,
-            height: 32,
+            width: ICON_SIZE as i32,
+            height: ICON_SIZE as i32,
             data: self.icon_argb.clone(),
         }]
     }
@@ -213,7 +218,7 @@ impl ksni::Tray for VPetTray {
                             label,
                             enabled: affordable,
                             activate: Box::new(move |this: &mut Self| {
-                                let _ = this.tx.send(TrayCommand::FeedItem(owned_name.clone()));
+                                let _ = this.tx.send(TrayCommand::BuyItem(owned_name.clone()));
                             }),
                             ..Default::default()
                         }
@@ -246,7 +251,7 @@ impl ksni::Tray for VPetTray {
         if !store_submenus.is_empty() {
             items.push(
                 SubMenu {
-                    label: format!("Store (${:.2})", self.snap.pet_money),
+                    label: format!("Store: buy (${:.2})", self.snap.pet_money),
                     submenu: store_submenus,
                     ..Default::default()
                 }
@@ -406,8 +411,8 @@ pub struct TrayController {
 
 impl TrayController {
     #[must_use]
-    pub fn spawn(initial: TraySnapshot, tx: Sender<TrayCommand>) -> Self {
-        let icon_argb = build_32x32_argb_icon();
+    pub fn spawn(initial: TraySnapshot, tx: Sender<TrayCommand>, face: Option<&Path>) -> Self {
+        let icon_argb = argb_icon(face);
         let tray = VPetTray {
             snap: initial,
             tx,
@@ -438,15 +443,46 @@ impl TrayController {
     }
 }
 
-fn build_32x32_argb_icon() -> Vec<u8> {
-    let Ok(pm) = procedural_mascot_pixmap(32) else {
-        return vec![0_u8; 32 * 32 * 4];
+/// The pet's face, cut from an idle `frame`, as the 64x64 tray icon.
+fn face_pixmap(frame: &Path) -> Option<Pixmap> {
+    let full = load_icon(frame, 1000)?;
+    let (width, height) = (full.width() as f32, full.height() as f32);
+    let mut face = Pixmap::new(ICON_SIZE, ICON_SIZE)?;
+    // The head of a standing pet, as fractions of the frame.
+    let scale = ICON_SIZE as f32 / (width * 0.42);
+    face.draw_pixmap(
+        0,
+        0,
+        full.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..PixmapPaint::default()
+        },
+        Transform::from_row(
+            scale,
+            0.0,
+            0.0,
+            scale,
+            -0.29 * width * scale,
+            -0.05 * height * scale,
+        ),
+        None,
+    );
+    Some(face)
+}
+
+fn argb_icon(frame: Option<&Path>) -> Vec<u8> {
+    let Some(pm) = frame
+        .and_then(face_pixmap)
+        .or_else(|| procedural_mascot_pixmap(ICON_SIZE).ok())
+    else {
+        return vec![0_u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
     };
-    let mut out = Vec::with_capacity(32 * 32 * 4);
-    let (pixels, _) = pm.data().as_chunks::<4>();
-    for &[r, g, b, a] in pixels {
+    let mut out = Vec::with_capacity(pm.data().len());
+    for pixel in pm.pixels() {
         // Network byte order ARGB32 expected by StatusNotifierItem.
-        out.extend_from_slice(&[a, r, g, b]);
+        let c = pixel.demultiply();
+        out.extend_from_slice(&[c.alpha(), c.red(), c.green(), c.blue()]);
     }
     out
 }
