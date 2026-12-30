@@ -177,6 +177,12 @@ Optional niri autostart, `layer-rule`, and keybind snippets are in [`packaging/n
 
 ---
 
+## Support
+
+If you like VPetRS, you can support it on [Ko-fi](https://ko-fi.com/kouzenakashi). Donations are for the code of this project; the VPet assets are not part of it.
+
+---
+
 ## License & Asset Terms
 
 - **VPetRS source code** is dual-licensed under [MIT](LICENSE-MIT) **or** [Apache-2.0](LICENSE-APACHE), at your option.
