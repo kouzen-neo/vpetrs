@@ -179,7 +179,9 @@ Optional niri autostart, `layer-rule`, and keybind snippets are in [`packaging/n
 
 ## Support
 
-If you like VPetRS, you can support it on [Ko-fi](https://ko-fi.com/kouzenakashi). Donations are for the code of this project; the VPet assets are not part of it.
+<a href="https://ko-fi.com/kouzenakashi"><img src="https://ko-fi.com/img/githubbutton_sm.svg" height="36" alt="Support me on Ko-fi"></a>
+
+Donations are for the code of this project; the VPet assets are not part of it.
 
 ---
 
